@@ -1,0 +1,6 @@
+target
+web/node_modules
+.git
+docs
+*.db
+stash-config

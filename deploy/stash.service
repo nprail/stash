@@ -1,0 +1,20 @@
+[Unit]
+Description=Stash — self-hosted drive
+After=network-online.target
+
+[Service]
+User=stash
+ExecStart=/usr/local/bin/stash --config /etc/stash/stash.toml
+Restart=on-failure
+# Keep indexing polite on a Pi
+Nice=10
+IOSchedulingClass=idle
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/var/lib/stash /mnt/nas/data
+
+[Install]
+WantedBy=multi-user.target

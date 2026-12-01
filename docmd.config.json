@@ -1,0 +1,199 @@
+{
+  "title": "Stash",
+  "url": "https://www.noahprail.com/stash",
+  "src": "docs",
+  "out": "site",
+  "engine": "js",
+  "layout": {
+    "spa": true,
+    "header": {
+      "enabled": true
+    },
+    "sidebar": {
+      "collapsible": true,
+      "defaultCollapsed": false
+    },
+    "optionsMenu": {
+      "position": "sidebar-top",
+      "components": {
+        "search": true,
+        "themeSwitch": true
+      }
+    },
+    "footer": {
+      "style": "minimal",
+      "content": "Stash is open source under the MIT license.",
+      "branding": false
+    }
+  },
+  "theme": {
+    "name": "default",
+    "appearance": "system",
+    "codeHighlight": true
+  },
+  "minify": true,
+  "autoTitleFromH1": true,
+  "copyCode": true,
+  "pageNavigation": true,
+  "editLink": {
+    "baseUrl": "https://github.com/nprail/stash/edit/main/docs"
+  },
+  "navigation": [
+    {
+      "title": "Welcome",
+      "path": "/",
+      "icon": "house"
+    },
+    {
+      "title": "Getting started",
+      "icon": "rocket",
+      "collapsible": false,
+      "children": [
+        {
+          "title": "Install",
+          "path": "/getting-started/install/"
+        },
+        {
+          "title": "First run",
+          "path": "/getting-started/first-run/"
+        },
+        {
+          "title": "Synology NAS",
+          "path": "/getting-started/synology/"
+        },
+        {
+          "title": "HTTPS and reverse proxies",
+          "path": "/getting-started/reverse-proxy/"
+        }
+      ]
+    },
+    {
+      "title": "Guides",
+      "icon": "book-open",
+      "collapsible": false,
+      "children": [
+        {
+          "title": "Files and folders",
+          "path": "/guides/files/"
+        },
+        {
+          "title": "Search",
+          "path": "/guides/search/"
+        },
+        {
+          "title": "Ask your files",
+          "path": "/guides/ask/"
+        },
+        {
+          "title": "Sharing",
+          "path": "/guides/sharing/"
+        },
+        {
+          "title": "Users and permissions",
+          "path": "/guides/users/"
+        },
+        {
+          "title": "Ignore rules and AI opt-out",
+          "path": "/guides/ignore-rules/"
+        },
+        {
+          "title": "Backup and restore",
+          "path": "/guides/backup/"
+        },
+        {
+          "title": "Upgrading",
+          "path": "/guides/upgrading/"
+        }
+      ]
+    },
+    {
+      "title": "Integrations",
+      "icon": "plug",
+      "collapsible": false,
+      "children": [
+        {
+          "title": "REST API",
+          "path": "/integrations/rest-api/"
+        },
+        {
+          "title": "Webhooks",
+          "path": "/integrations/webhooks/"
+        },
+        {
+          "title": "MCP server",
+          "path": "/integrations/mcp/"
+        }
+      ]
+    },
+    {
+      "title": "Reference",
+      "icon": "library",
+      "collapsible": false,
+      "children": [
+        {
+          "title": "Configuration",
+          "path": "/reference/configuration/"
+        },
+        {
+          "title": "Command line",
+          "path": "/reference/cli/"
+        },
+        {
+          "title": "Security",
+          "path": "/reference/security/"
+        },
+        {
+          "title": "Architecture",
+          "path": "/reference/architecture/"
+        },
+        {
+          "title": "Performance",
+          "path": "/reference/performance/"
+        }
+      ]
+    },
+    {
+      "title": "Help",
+      "icon": "life-buoy",
+      "collapsible": false,
+      "children": [
+        {
+          "title": "Troubleshooting",
+          "path": "/help/troubleshooting/"
+        },
+        {
+          "title": "FAQ",
+          "path": "/help/faq/"
+        },
+        {
+          "title": "Roadmap",
+          "path": "/help/roadmap/"
+        },
+        {
+          "title": "Contributing",
+          "path": "/help/contributing/"
+        }
+      ]
+    },
+    {
+      "title": "GitHub",
+      "path": "https://github.com/nprail/stash",
+      "icon": "github",
+      "external": true
+    }
+  ],
+  "plugins": {
+    "ai": {
+      "assistant": false
+    },
+    "git": {
+      "commitHistory": false
+    },
+    "seo": {
+      "defaultDescription": "Stash is a self-hosted drive for NAS and Raspberry Pi with fast search and optional AI. One binary, your files stay plain files."
+    }
+  },
+  "static": [
+    "docs/screenshots"
+  ]
+}

@@ -1,0 +1,18 @@
+# Runtime-only image used by the release workflow: wraps the binaries CI already built natively
+# (dist/stash-linux-amd64, dist/stash-linux-arm64) so ARM never compiles under emulation.
+# Build from source instead with deploy/Dockerfile.
+FROM ubuntu:24.04
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates libstdc++6 wget \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -u 1001 -m stash && mkdir -p /data /config && chown stash /config
+COPY --chmod=0755 dist/stash-linux-${TARGETARCH} /usr/local/bin/stash
+LABEL org.opencontainers.image.title="Stash" \
+      org.opencontainers.image.description="Self-hosted drive for NAS & Pi, with AI search" \
+      org.opencontainers.image.licenses="MIT"
+USER stash
+ENV STASH_ROOT=/data STASH_CONFIG_DIR=/config STASH_LISTEN=0.0.0.0:8080
+VOLUME ["/config"]
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:8080/health || exit 1
+ENTRYPOINT ["stash"]

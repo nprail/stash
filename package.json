@@ -1,0 +1,13 @@
+{
+  "name": "stash-docs",
+  "private": true,
+  "description": "Documentation site for Stash (built with docmd)",
+  "scripts": {
+    "docs:dev": "docmd dev",
+    "docs:build": "docmd build --strict",
+    "docs:serve": "docmd serve"
+  },
+  "devDependencies": {
+    "@docmd/core": "0.10.2"
+  }
+}

@@ -1,0 +1,141 @@
+name: Release
+
+# Push a tag like v0.2.0 to: run the tests, build binaries for every platform, publish a multi-arch
+# image to ghcr.io/<owner>/<repo>, and attach the binaries to a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Binary (${{ matrix.name }})
+    needs: ci
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux needs Ubuntu 24.04 (GCC 13): the prebuilt ONNX Runtime requires its libstdc++. The binaries need glibc 2.39+
+          # (Ubuntu 24.04+, Debian 13+, Fedora 40+); older distros should use the container image.
+          - { name: linux-amd64,  os: ubuntu-24.04,     asset: stash-linux-amd64 }
+          - { name: linux-arm64,  os: ubuntu-24.04-arm, asset: stash-linux-arm64 }
+          - { name: macos-arm64,  os: macos-14,         asset: stash-macos-arm64 }
+          - { name: macos-amd64,  os: macos-15-intel,   asset: stash-macos-amd64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Web UI
+        working-directory: web
+        run: npm ci && npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+      - name: Build
+        run: cargo build --release
+      - name: Sanity check
+        run: ./target/release/stash --help >/dev/null
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          mkdir -p dist "pkg/${{ matrix.asset }}"
+          cp target/release/stash "dist/${{ matrix.asset }}"
+          cp target/release/stash README.md LICENSE stash.example.toml deploy/stash.service "pkg/${{ matrix.asset }}/"
+          tar -C pkg -czf "dist/${{ matrix.asset }}.tar.gz" "${{ matrix.asset }}"
+          cd dist
+          if command -v sha256sum >/dev/null; then
+            sha256sum "${{ matrix.asset }}.tar.gz" > "${{ matrix.asset }}.tar.gz.sha256"
+          else
+            shasum -a 256 "${{ matrix.asset }}.tar.gz" > "${{ matrix.asset }}.tar.gz.sha256"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            dist/${{ matrix.asset }}.tar.gz
+            dist/${{ matrix.asset }}.tar.gz.sha256
+          if-no-files-found: error
+      # Raw Linux binaries feed the Docker image job.
+      - if: startsWith(matrix.name, 'linux')
+        uses: actions/upload-artifact@v7
+        with:
+          name: raw-${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  docker:
+    name: Container image (ghcr.io)
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: raw-stash-linux-*
+          path: dist
+          merge-multiple: true
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}   # lowercased automatically
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: GitHub release
+    needs: [build, docker]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: stash-*
+          path: dist
+          merge-multiple: true
+      - name: Combined checksums
+        run: cd dist && cat ./*.sha256 > SHA256SUMS
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          generate_release_notes: true
+          fail_on_unmatched_files: true

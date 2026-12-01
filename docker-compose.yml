@@ -1,0 +1,69 @@
+# Stash: self-hosted drive with AI search.   https://github.com/nprail/stash
+#
+#   docker compose up -d        then open http://localhost:8080 (the first visit creates the admin account)
+#
+# Edit the lines marked  <- EDIT.   On a Synology NAS, see https://www.noahprail.com/stash/getting-started/synology/ for the few changes to make.
+
+services:
+  stash:
+    image: ghcr.io/nprail/stash:latest   # pin a release (e.g. :0.1.0) if you prefer manual upgrades
+    pull_policy: always                  # `docker compose up -d` fetches the newest image
+    container_name: stash
+    restart: unless-stopped
+
+    ports:
+      - "8080:8080"                      # change the left number if 8080 is taken
+
+    volumes:
+      # Stash's own data: users, shares, the search index and the downloaded search model.
+      # A named volume keeps permissions simple. Never put this inside a folder you serve.
+      - stash-config:/config
+
+      # The folder to serve. Everything under it appears in Stash; files stay plain files on disk.
+      - /srv/data:/data                  # <- EDIT: your folder on the host
+      # More folders? Mount each under /data/<Name> and list them all in STASH_ROOT below.
+      # Add ":ro" to a mount to make Docker itself refuse writes.
+
+    environment:
+      TZ: UTC                            # <- EDIT, e.g. America/New_York
+      HOME: /tmp                         # only matters if you set `user:` below
+
+      # What to serve: /data, or several folders separated by ":" (one drive each).
+      STASH_ROOT: /data
+      # STASH_ROOT: /data/Documents:/data/Photos
+
+      # The address people use to reach Stash. Used to build share links.
+      # STASH_BASE_URL: https://files.example.com
+      # Serving over HTTPS (e.g. behind a reverse proxy)? Also:
+      # STASH_SECURE_COOKIES: "true"
+      # Behind a reverse proxy, trust its X-Forwarded-For so the audit log and sign-in limits see real addresses.
+      # Use the proxy's address, or "private" for a proxy on your home network:
+      # STASH_TRUSTED_PROXIES: private
+
+      # Optional tuning (indexing is polite by default: 1 thread, pauses when the host is busy):
+      # STASH_THREADS: "2"                 # more threads = faster first index, more CPU
+      # STASH_SEMANTIC: "false"            # turn off meaning-based search entirely
+      # STASH_MODEL: multilingual-e5-small # non-English files; "none" = tiny built-in fallback
+      # STASH_READ_ONLY: "true"            # Stash never changes your files
+      # STASH_TRASH_RETENTION_DAYS: "30"
+
+    # By default the container runs as an unprivileged user (uid 1001). If your data folder is owned
+    # by someone else and Stash shows it empty or read-only, run as the owner instead:
+    # user: "1000:1000"                    # find yours with:  id <username>
+
+    # Hardening: this container needs no special Linux privileges.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  stash-config:

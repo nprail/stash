@@ -1,0 +1,12 @@
+/target
+/web/node_modules
+/web/dist/*
+!/web/dist/.keep
+*.db
+*.db-wal
+*.db-shm
+stash-config/
+/dist
+/node_modules
+/site
+/.docmd

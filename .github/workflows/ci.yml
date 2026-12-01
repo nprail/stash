@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Web UI (typecheck + build)
+        working-directory: web
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Unit tests
+        run: cargo test --release
+
+      - name: Build release binary
+        run: cargo build --release
+
+      # The embedding model (~34 MB) is downloaded by the server on first start; cache it between runs.
+      - name: Cache embedding model
+        uses: actions/cache@v6
+        with:
+          path: ~/stash-model-cache
+          key: stash-model-bge-small-en-v1.5-v1
+
+      - name: End-to-end API suite
+        run: |
+          export STASH_MODEL_CACHE="$HOME/stash-model-cache"
+          tests/run_e2e.sh target/release/stash

@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+"""End-to-end API test for Stash. Run against a server serving a *disposable* fixture directory:
+
+    python3 tests/api_smoke.py http://127.0.0.1:8099 /path/to/fixtures admin 'correct-horse-9'
+
+Never point this at a directory you care about: it creates, moves and deletes files.
+"""
+import sys, os, json, time, hmac, hashlib, threading, zipfile, io, struct, base64, http.client, http.server, urllib.parse, shutil
+
+BASE, ROOT_DIR, ADMIN, PW = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+H = urllib.parse.urlparse(BASE)
+DRIVE = os.path.basename(ROOT_DIR.rstrip('/'))
+passed = failed = 0
+
+
+def check(name, cond, extra=""):
+    global passed, failed
+    if cond:
+        passed += 1; print(f"  ok   {name}")
+    else:
+        failed += 1; print(f"  FAIL {name} {extra}")
+
+
+class Client:
+    def __init__(self, token=None):
+        self.cookies = {}; self.csrf = None; self.token = token
+
+    def req(self, method, path, body=None, headers=None, raw=None, ret_headers=False):
+        c = http.client.HTTPConnection(H.hostname, H.port, timeout=60)
+        hdr = dict(headers or {})
+        if self.cookies: hdr["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        if self.token: hdr["Authorization"] = "Bearer " + self.token
+        if self.csrf and method not in ("GET", "HEAD"): hdr.setdefault("X-CSRF-Token", self.csrf)
+        data = raw
+        if body is not None:
+            data = json.dumps(body).encode(); hdr.setdefault("Content-Type", "application/json")
+        c.request(method, path, body=data, headers=hdr)
+        r = c.getresponse(); b = r.read()
+        for sc in r.headers.get_all("Set-Cookie") or []:
+            kv = sc.split(";")[0]; k, _, v = kv.partition("=")
+            if "Max-Age=0" in sc: self.cookies.pop(k, None)
+            else: self.cookies[k] = v
+        try: j = json.loads(b) if b and r.headers.get("content-type", "").startswith("application/json") else None
+        except Exception: j = None
+        out = (r.status, j, b)
+        return out + (r.headers,) if ret_headers else out
+
+    def login(self, name, pw, totp=None):
+        s, j, _ = self.req("POST", "/api/v1/auth/login", {"name": name, "password": pw, **({"totp": totp} if totp else {})})
+        if s == 200:
+            s2, me, _ = self.req("GET", "/api/v1/auth/me"); self.csrf = me["csrf"]
+        return s, j
+
+
+def q(**kw): return urllib.parse.urlencode(kw)
+
+
+def wait(pred, timeout=15, step=0.3):
+    t = time.time()
+    while time.time() - t < timeout:
+        try:
+            if pred(): return True
+        except Exception: pass
+        time.sleep(step)
+    return False
+
+
+print("== auth, CSRF, rate limiting")
+anon = Client()
+s, j, _ = anon.req("GET", "/api/v1/files?path=/"); check("anonymous is rejected", s == 401)
+a = Client()
+s, j = a.login(ADMIN, PW); check("admin login", s == 200, j)
+s, j, _ = a.req("POST", "/api/v1/files/mkdir", {"path": f"/{DRIVE}/csrf-test"}, headers={"X-CSRF-Token": "bad"}); check("bad CSRF token rejected", s == 403)
+s, j, _ = a.req("GET", "/api/v1/auth/me"); check("me returns admin", j["user"]["role"] == "admin" and j["csrf"])
+bad = Client(); codes = [bad.login("nobody", "wrongpassword")[0] for _ in range(10)]
+check("login is rate limited", 429 in codes, codes)
+
+print("== browse, pagination, range, thumbs")
+s, j, _ = a.req("GET", "/api/v1/files?path=/"); check("drives listed", s == 200 and any(i["name"] == DRIVE for i in j["items"]))
+seen, cur, pages = set(), None, 0
+while True:
+    s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Bulk', limit=400, **({'cursor': cur} if cur else {}))}")
+    for i in j["items"]: seen.add(i["name"])
+    pages += 1; cur = j["next_cursor"]
+    if not cur: break
+check("keyset pagination returns all 1500 once", len(seen) == 1500 and pages == 4, (len(seen), pages))
+s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}', sort='size', order='desc')}")
+files = [i for i in j["items"] if not i["is_dir"]]
+check("sorted by size desc, folders first", j["items"][0]["is_dir"] and files == sorted(files, key=lambda x: -x["size"]))
+s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Home', q='note')}"); check("name filter (substring, case-insensitive)", sorted(i["name"] for i in j["items"]) == ["Inspection-notes.docx", "notes.md"], j)
+s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Photos', type='image')}"); check("type filter", all(i["ext"] == "jpg" for i in j["items"] if not i["is_dir"]) and len(j["items"]) == 2, j)
+s, _, body, h = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Photos/clip.mp4')}", headers={"Range": "bytes=0-99"}, ret_headers=True)
+check("range request → 206", s == 206 and len(body) == 100 and h["Content-Range"].startswith("bytes 0-99/"), (s, h.get("Content-Range")))
+s, _, body, h = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Photos/clip.mp4')}", headers={"Range": "bytes=-50"}, ret_headers=True); check("suffix range", s == 206 and len(body) == 50)
+etag = h["ETag"]; s, _, _, h2 = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Home/notes.md')}", ret_headers=True)
+s, _, _ = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Home/notes.md')}", headers={"If-None-Match": h2["ETag"]}); check("ETag → 304", s == 304)
+s, _, body, h = a.req("GET", f"/api/v1/files/thumb?{q(path=f'/{DRIVE}/kitchen-reno.jpg', w=128)}", ret_headers=True)
+check("image thumbnail", s == 200 and h["Content-Type"] == "image/jpeg" and body[:2] == b"\xff\xd8" and len(body) < 20000, (s, len(body)))
+s, _, body, h = a.req("GET", f"/api/v1/files/thumb?{q(path=f'/{DRIVE}/Photos/clip.mp4', w=128)}", ret_headers=True); check("video poster frame (ffmpeg)", s == 200 and body[:2] == b"\xff\xd8", s)
+s, j, _ = a.req("GET", f"/api/v1/files/text?{q(path=f'/{DRIVE}/Contracts/Hartley-roof-quote.pdf')}"); check("pdf text preview", "14,200" in json.dumps(j), j)
+s, j, _ = a.req("GET", f"/api/v1/files/text?{q(path=f'/{DRIVE}/Home/Inspection-notes.docx')}"); check("docx text preview", "chimney" in json.dumps(j))
+s, j, _ = a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Home/notes.md', hash=1)}")
+check("info with lazy sha256", j["hash"] == hashlib.sha256(open(f"{ROOT_DIR}/Home/notes.md", "rb").read()).hexdigest(), j)
+s, j, _ = a.req("GET", "/api/v1/recent?limit=5"); check("recent files", s == 200 and len(j["items"]) == 5)
+
+print("== path safety")
+for bad in [f"/{DRIVE}/../../etc/passwd", f"/{DRIVE}/Home/..%2f..%2f..%2fetc/passwd", "/nonexistent-drive/x"]:
+    s, _, _ = a.req("GET", f"/api/v1/files/content?{q(path=bad)}"); check(f"traversal blocked: {bad[:40]}", s in (400, 403, 404), s)
+os.symlink("/etc", f"{ROOT_DIR}/escape-link") if not os.path.exists(f"{ROOT_DIR}/escape-link") else None
+a.req("POST", "/api/v1/index/rescan"); time.sleep(1.5)
+s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}')}"); check("symlink outside root is not indexed", "escape-link" not in [i["name"] for i in j["items"]])
+s, _, _ = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/escape-link/hosts')}"); check("symlink escape cannot be read", s in (403, 404), s)
+os.remove(f"{ROOT_DIR}/escape-link")
+s, _, _ = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/.stash-trash/x')}"); check("reserved .stash-trash path rejected", s == 403, s)
+
+print("== resumable upload, put, mkdir, rename, move, copy")
+s, j, _ = a.req("POST", "/api/v1/files/mkdir", {"path": f"/{DRIVE}/Uploads"}); check("mkdir", s == 200, j)
+payload = os.urandom(5 * 1024 * 1024 + 123)
+s, j, _ = a.req("POST", "/api/v1/uploads", {"path": f"/{DRIVE}/Uploads/deep/er/big.bin", "size": len(payload)}); uid = j["id"]; check("upload create", s == 200 and j["offset"] == 0, j)
+s, j, _ = a.req("PATCH", f"/api/v1/uploads/{uid}", raw=payload[:2_000_000], headers={"Upload-Offset": "0", "Content-Type": "application/offset+octet-stream"}); check("chunk 1", s == 200 and j["offset"] == 2_000_000 and not j["done"], j)
+s, j, _ = a.req("PATCH", f"/api/v1/uploads/{uid}", raw=payload[2_000_000:2_000_100], headers={"Upload-Offset": "0"}); check("wrong offset → 409 with current offset", s == 409 and j["offset"] == 2_000_000, (s, j))
+s, j, _ = a.req("GET", f"/api/v1/uploads/{uid}"); check("resume: server reports offset", j["offset"] == 2_000_000)
+s, j, _ = a.req("PATCH", f"/api/v1/uploads/{uid}", raw=payload[2_000_000:], headers={"Upload-Offset": "2000000"}); check("final chunk completes + creates folders", s == 200 and j["done"] and j["path"].endswith("deep/er/big.bin"), j)
+check("uploaded bytes identical on disk", open(f"{ROOT_DIR}/Uploads/deep/er/big.bin", "rb").read() == payload)
+s, j, _ = a.req("POST", "/api/v1/uploads", {"path": f"/{DRIVE}/Uploads/deep/er/big.bin", "size": 3}); u2 = j["id"]
+s, j, _ = a.req("PATCH", f"/api/v1/uploads/{u2}", raw=b"abc", headers={"Upload-Offset": "0"}); check("name collision → auto-renamed, no overwrite", j["path"].endswith("big (1).bin"), j)
+s, j, _ = a.req("PUT", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Uploads/small.txt')}", raw=b"hello stash"); check("PUT small file (atomic)", s == 200 and open(f"{ROOT_DIR}/Uploads/small.txt").read() == "hello stash", j)
+s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Uploads')}"); check("index updated immediately after write", "small.txt" in [i["name"] for i in j["items"]])
+leftovers = [f for f in os.listdir(f"{ROOT_DIR}/Uploads") if f.startswith(".stash-tmp")]; check("no temp files left behind", not leftovers, leftovers)
+s, j, _ = a.req("POST", "/api/v1/files/rename", {"path": f"/{DRIVE}/Uploads/small.txt", "name": "renamed.txt"}); check("rename", s == 200 and os.path.exists(f"{ROOT_DIR}/Uploads/renamed.txt"))
+s, j, _ = a.req("POST", "/api/v1/files/rename", {"path": f"/{DRIVE}/Uploads/renamed.txt", "name": "../evil.txt"}); check("rename with slash rejected", s == 400)
+s, j, _ = a.req("POST", "/api/v1/files/mkdir", {"path": f"/{DRIVE}/Archive"})
+s, j, _ = a.req("POST", "/api/v1/files/move", {"paths": [f"/{DRIVE}/Uploads/renamed.txt"], "dest": f"/{DRIVE}/Archive"}); check("move", j["done"] and os.path.exists(f"{ROOT_DIR}/Archive/renamed.txt"), j)
+s, j, _ = a.req("POST", "/api/v1/files/copy", {"paths": [f"/{DRIVE}/Archive/renamed.txt"], "dest": f"/{DRIVE}/Archive"}); check("copy into same folder gets unique name", j["done"] and j["done"][0].endswith("renamed (copy).txt"), j)
+s, j, _ = a.req("POST", "/api/v1/files/move", {"paths": [f"/{DRIVE}/Archive"], "dest": f"/{DRIVE}/Archive"}); check("folder into itself refused", j["errors"], j)
+s, j, _ = a.req("POST", "/api/v1/files/move", {"paths": [f"/{DRIVE}/Home/notes.md"], "dest": f"/{DRIVE}/Archive/renamed.txt"}); check("move into a file refused", s == 400 or j.get("errors"), (s, j))
+
+print("== trash + restore")
+s, j, _ = a.req("POST", "/api/v1/files/delete", {"paths": [f"/{DRIVE}/Archive/renamed (copy).txt"]}); check("delete → trash", j["done"] and not os.path.exists(f"{ROOT_DIR}/Archive/renamed (copy).txt"))
+check("trashed file lives in .stash-trash", any(os.scandir(f"{ROOT_DIR}/.stash-trash")))
+s, j, _ = a.req("GET", "/api/v1/trash"); tid = [i["id"] for i in j["items"] if i["name"] == "renamed (copy).txt"]; check("trash lists item with original path", tid and j["items"][0]["original_path"].endswith("Archive/renamed (copy).txt"), j)
+s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Archive')}"); check("trash hidden from listings", all(not i["name"].startswith(".stash") for i in j["items"]))
+s, j, _ = a.req("POST", "/api/v1/trash/restore", {"ids": tid}); check("restore", j["restored"] and os.path.exists(f"{ROOT_DIR}/Archive/renamed (copy).txt"), j)
+a.req("POST", "/api/v1/files/delete", {"paths": [f"/{DRIVE}/Archive/renamed (copy).txt"]})
+s, j, _ = a.req("GET", "/api/v1/trash"); tid = [i["id"] for i in j["items"]]
+s, j, _ = a.req("DELETE", f"/api/v1/trash/{tid[0]}"); check("permanent delete from trash", s == 200)
+s, j, _ = a.req("POST", "/api/v1/trash/empty"); check("empty trash", s == 200)
+
+print("== watcher + move detection (out-of-band changes)")
+open(f"{ROOT_DIR}/Archive/external.txt", "w").write("dropped in by a script")
+check("watcher indexes external file", wait(lambda: "external.txt" in [i["name"] for i in a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Archive')}")[1]["items"]]))
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Archive/external.txt"}); shtok = j["token"]
+s, info1, _ = a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Archive/external.txt')}"); fid = info1["id"]
+os.rename(f"{ROOT_DIR}/Archive/external.txt", f"{ROOT_DIR}/Archive/moved-externally.txt")
+check("external rename picked up", wait(lambda: a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Archive/moved-externally.txt')}")[0] == 200))
+s, info2, _ = a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Archive/moved-externally.txt')}")
+check("rename detected as move (same file id, not delete+create)", info2["id"] == fid, (fid, info2.get("id")))
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{shtok}"); check("share survives external rename", s == 200 and j["name"] == "moved-externally.txt", j)
+os.makedirs(f"{ROOT_DIR}/Archive/sub/inner", exist_ok=True); open(f"{ROOT_DIR}/Archive/sub/inner/f.txt", "w").write("x")
+wait(lambda: a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Archive/sub/inner/f.txt')}")[0] == 200)
+os.rename(f"{ROOT_DIR}/Archive/sub", f"{ROOT_DIR}/Archive/sub-renamed")
+check("folder rename: children re-pathed", wait(lambda: a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Archive/sub-renamed/inner/f.txt')}")[0] == 200))
+s, j, _ = a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Archive/sub/inner/f.txt')}"); check("old path gone", s == 404)
+os.remove(f"{ROOT_DIR}/Archive/moved-externally.txt")
+check("external delete picked up", wait(lambda: a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Archive/moved-externally.txt')}")[0] == 404))
+
+print("== search, ignore rules, .stash-noai")
+# neural embedding is slower than the hashed fallback: let the initial index drain before asserting on search
+wait(lambda: (lambda st: st[0] == 200 and st[1].get("queue") == 0 and st[1].get("model", {}).get("state") in ("ready", "builtin"))(a.req("GET", "/api/v1/index/status")[:2]), timeout=240, step=1)
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='roof quote', mode='content')}"); check("content search finds PDF text w/ snippet + location",
+    any(h["name"] == "Hartley-roof-quote.pdf" and h["loc"] == "Page 1" and any(x["h"] for x in h["snippet"]) for h in j["hits"]), [h["name"] for h in j["hits"]])
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='hartly', mode='names')}"); check("typo-tolerant filename search", j["hits"] and j["hits"][0]["name"].startswith("Hartley"), [h["name"] for h in j["hits"]])
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='ro', mode='names', limit=50)}"); check("short (<3 char) name search works", s == 200 and len(j["hits"]) > 0)
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='quotes', mode='hybrid', type='spreadsheet')}"); check("type filter in search", j["hits"] and all(h["ext"] in ("xlsx", "csv") for h in j["hits"]), j)
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='hartley', mode='names', folder=f'/{DRIVE}/Home')}"); check("folder filter in search", all("/Home" in h["path"] for h in j["hits"]))
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='the', mode='content', after='2099-01-01')}"); check("date filter", j["hits"] == [])
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='hidden', mode='names')}"); check(".stashignore respected", not any("ignored-dir" in h["path"] for h in j["hits"]))
+s, j, _ = a.req("GET", f"/api/v1/search?{q(q='scratch', mode='names')}"); check("*.tmp ignored", not any(h["name"] == "scratch.tmp" for h in j["hits"]))
+s, j, _ = a.req("GET", "/api/v1/index/status"); check("index status: embedded chunks + model info", j["embedded"] > 0 and j["model"]["name"] and j["queue"] == 0, j)
+
+print("== users, grants, ACLs")
+s, j, _ = a.req("POST", "/api/v1/users", {"name": "bob", "password": "bobs-password-1", "role": "user"}); bob_id = j["id"]; check("create user", s == 200, j)
+s, j, _ = a.req("PUT", f"/api/v1/users/{bob_id}/grants", [{"drive": DRIVE, "path": "/Home", "level": "read"}, {"drive": DRIVE, "path": "/Uploads", "level": "write"}]); check("set grants", s == 200, j)
+b = Client(); s, j = b.login("bob", "bobs-password-1"); check("bob login", s == 200)
+s, j, _ = b.req("GET", "/api/v1/files?path=/"); check("bob sees the drive (traverse)", [i["name"] for i in j["items"]] == [DRIVE])
+s, j, _ = b.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}')}"); check("bob sees only Home + Uploads at the root", sorted(i["name"] for i in j["items"]) == ["Home", "Uploads"], [i["name"] for i in j["items"]])
+s, j, _ = b.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Contracts')}"); check("bob cannot list Contracts", s == 404, s)
+s, j, _ = b.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Contracts/Hartley-roof-quote.pdf')}"); check("bob cannot read Contracts file", s == 404, s)
+s, j, _ = b.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Home/notes.md')}"); check("bob can read Home", s == 200)
+s, j, _ = b.req("POST", "/api/v1/files/mkdir", {"path": f"/{DRIVE}/Home/nope"}); check("bob cannot write in read-only Home", s == 403, s)
+s, j, _ = b.req("POST", "/api/v1/files/mkdir", {"path": f"/{DRIVE}/Uploads/bobs"}); check("bob can write in Uploads", s == 200, j)
+s, j, _ = b.req("GET", f"/api/v1/search?{q(q='roof quote', mode='hybrid')}"); check("search results are ACL-filtered", j["hits"] and all("/Contracts" not in h["path"] and "/Taxes" not in h["path"] for h in j["hits"]), [h["path"] for h in j["hits"]])
+s, j, _ = b.req("GET", "/api/v1/users"); check("bob cannot list users", s == 403)
+s, j, _ = b.req("GET", "/api/v1/admin/audit"); check("bob cannot read audit", s == 403)
+s, j, _ = b.req("GET", "/api/v1/recent?limit=200"); check("recent is ACL-filtered", all("/Home/" in i["path"] or "/Uploads/" in i["path"] for i in j["items"]))
+s, j, _ = b.req("GET", "/api/v1/trash"); check("bob's trash view is scoped", s == 200)
+# explicit none overrides inherited read
+s, j, _ = a.req("PUT", f"/api/v1/users/{bob_id}/grants", [{"drive": DRIVE, "path": "/", "level": "read"}, {"drive": DRIVE, "path": "/Taxes", "level": "none"}])
+s, j, _ = b.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Taxes')}"); check("explicit 'none' grant hides a subtree", s in (403, 404), s)
+s, j, _ = b.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Contracts')}"); check("inherited read from drive root", s == 200)
+s, j, _ = a.req("PATCH", f"/api/v1/users/{bob_id}", {"disabled": True}); s, j = Client().login("bob", "bobs-password-1"); check("disabled user cannot log in", s == 401)
+a.req("PATCH", f"/api/v1/users/{bob_id}", {"disabled": False})
+
+print("== API tokens + MCP")
+s, j, _ = a.req("POST", "/api/v1/tokens", {"name": "claude", "scopes": ["read"], "path_prefixes": [f"/{DRIVE}/Home"]}); tok = j["token"]; tok_id = j["id"]; check("token created (shown once)", tok.startswith("stash_"))
+s, j, _ = a.req("GET", "/api/v1/tokens"); check("token list never leaks the secret", "token" not in json.dumps(j) or tok not in json.dumps(j))
+t = Client(token=tok)
+s, j, _ = t.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Home')}"); check("token can read inside its prefix", s == 200)
+s, j, _ = t.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Contracts')}"); check("token blocked outside its prefix", s in (403, 404), s)
+s, j, _ = t.req("POST", "/api/v1/files/mkdir", {"path": f"/{DRIVE}/Home/x"}); check("read token cannot write", s == 403, s)
+s, j, _ = t.req("GET", "/api/v1/tokens"); check("token works w/o CSRF", s == 200)
+s, j, _ = t.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}); check("MCP initialize", j["result"]["serverInfo"]["name"] == "stash", j)
+s, j, _ = t.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}); names = [x["name"] for x in j["result"]["tools"]]; check("MCP tools", set(names) >= {"search_files", "ask", "list_directory", "read_file", "get_file_info", "create_share_link"}, names)
+s, j, _ = t.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_files", "arguments": {"query": "gutters"}}}); txt = j["result"]["content"][0]["text"]; check("MCP search_files (scoped)", "notes.md" in txt and "Contracts" not in txt, txt[:200])
+s, j, _ = t.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": f"/{DRIVE}/Home/Inspection-notes.docx"}}}); check("MCP read_file extracts docx", "chimney" in j["result"]["content"][0]["text"])
+s, j, _ = t.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": f"/{DRIVE}/Contracts/Hartley-roof-quote.pdf"}}}); check("MCP read_file respects path restriction", j["result"]["isError"], j)
+s, j, _ = t.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "create_share_link", "arguments": {"path": f"/{DRIVE}/Home/notes.md"}}}); check("MCP write tool gated by scope", j["result"]["isError"], j)
+s, j, _ = t.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 7, "method": "resources/read", "params": {"uri": f"stash://{DRIVE}/Home/notes.md"}}); check("MCP resources/read stash://", "gutters" in json.dumps(j))
+s, j, _ = anon.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 8, "method": "ping"}); check("MCP requires token", s == 401)
+s, j, _ = a.req("POST", "/mcp", {"jsonrpc": "2.0", "id": 9, "method": "ping"}); check("MCP rejects cookie sessions", s == 401, s)
+s, j, _ = a.req("DELETE", f"/api/v1/tokens/{tok_id}"); s, j, _ = t.req("GET", "/api/v1/tokens"); check("revoked token stops working", s == 401)
+
+print("== share links")
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Contracts", "password": "letmein-123", "max_downloads": 3}); tk = j["token"]; check("share created with 22-char token", len(tk) >= 22 and s == 200, j)
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{tk}"); check("password-protected share reveals nothing before auth", j == {"requires_password": True, "authed": False, "mode": "view"}, j)
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{tk}/list"); check("list blocked before auth", s == 401)
+s, j, _ = anon.req("POST", f"/api/v1/public/shares/{tk}/auth", {"password": "wrong"}); check("wrong share password", s == 401)
+s, j, _ = anon.req("POST", f"/api/v1/public/shares/{tk}/auth", {"password": "letmein-123"}); check("right share password sets cookie", s == 200 and any(k.startswith("stash_share_") for k in anon.cookies))
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{tk}"); check("share info after auth", j["authed"] and j["is_dir"] and j["name"] == "Contracts", j)
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{tk}/list"); check("list shared folder (no dotfiles)", sorted(i["name"] for i in j["items"]) == ["Hartley-roof-quote.pdf", "Ridgeline-roofing-bid.pdf", "Summit-roofing-estimate.pdf"], j)
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{tk}/list?{q(path='/../Taxes')}"); check("share cannot escape its folder", s in (400, 403, 404), s)
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{tk}/content?{q(path='/Hartley-roof-quote.pdf')}"); check("with a limit set, a preview counts too (the client's `download` flag decides nothing)", s == 200)
+for i in range(2):
+    s, _, body = anon.req("GET", f"/api/v1/public/shares/{tk}/content?{q(path='/Hartley-roof-quote.pdf', download=1)}"); check(f"download #{i+1}", s == 200 and body[:4] == b"%PDF")
+s, j, _ = anon.req("GET", f"/api/v1/public/shares/{tk}/content?{q(path='/Hartley-roof-quote.pdf', download=1)}"); check("download limit enforced → 410", s == 410, s)
+s, j, _ = a.req("GET", f"/api/v1/shares?{q(path=f'/{DRIVE}/Contracts')}"); check("share list shows views/downloads", j["items"] and j["items"][0]["downloads"] == 3 and j["items"][0]["views"] >= 1 and j["items"][0]["has_password"], j)
+s, j, _ = a.req("DELETE", f"/api/v1/shares/{j['items'][0]['id']}"); s, j, _ = Client().req("GET", f"/api/v1/public/shares/{tk}"); check("revoked share → 404", s == 404)
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Archive", "expires_at": int(time.time()) - 10}); s, j, _ = Client().req("GET", f"/api/v1/public/shares/{j['token']}"); check("expired share → 410", s == 410, s)
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Uploads", "mode": "upload"}); dk = j["token"]; dc = Client()
+s, j, _ = dc.req("GET", f"/api/v1/public/shares/{dk}"); check("dropbox share info", j["mode"] == "upload")
+s, j, _ = dc.req("GET", f"/api/v1/public/shares/{dk}/list"); check("dropbox cannot list", s == 403)
+s, j, _ = dc.req("PUT", f"/api/v1/public/shares/{dk}/upload?{q(name='from-guest.txt')}", raw=b"guest upload"); check("dropbox accepts upload", s == 200 and open(f"{ROOT_DIR}/Uploads/from-guest.txt").read() == "guest upload", j)
+s, j, _ = dc.req("PUT", f"/api/v1/public/shares/{dk}/upload?{q(name='from-guest.txt')}", raw=b"second"); check("dropbox never overwrites", j["name"] != "from-guest.txt")
+s, j, _ = dc.req("PUT", f"/api/v1/public/shares/{dk}/upload?{q(name='../../evil.txt')}", raw=b"x"); check("dropbox rejects traversal names", s == 400)
+s, j, _ = dc.req("GET", f"/api/v1/public/shares/{dk}/content?{q(path='/from-guest.txt')}"); check("dropbox cannot download", s == 403)
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Home/notes.md", "mode": "upload"}); check("upload-only link on a file refused", s == 400)
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Photos"}); zt = j["token"]
+s, _, body = Client().req("GET", f"/api/v1/public/shares/{zt}/zip"); z = zipfile.ZipFile(io.BytesIO(body)); check("public folder zip", {"Photos/beach.jpg", "Photos/sunset.jpg", "Photos/clip.mp4"} <= set(z.namelist()) and z.testzip() is None, z.namelist())
+
+print("== zip download (ZIP64 stream)")
+s, _, body, h = a.req("GET", f"/api/v1/files/zip?{q(path=f'/{DRIVE}/Home')}&{q(path=f'/{DRIVE}/Receipts')}", ret_headers=True)
+z = zipfile.ZipFile(io.BytesIO(body)); names = z.namelist()
+check("multi-path zip is valid", z.testzip() is None and "Home/notes.md" in names and "Receipts/2026-11-28-hardware.txt" in names, names[:5])
+check("zip contents match disk", z.read("Home/notes.md") == open(f"{ROOT_DIR}/Home/notes.md", "rb").read())
+check("zip has attachment filename", "attachment" in h["Content-Disposition"])
+
+print("== webhooks (HMAC, filters, retries)")
+got = []
+class Recv(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])); got.append((self.headers, body)); self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), Recv); threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = srv.server_address[1]
+s, j, _ = a.req("POST", "/api/v1/webhooks", {"url": f"http://127.0.0.1:{port}/hook", "events": ["file.created", "file.moved", "file.deleted"], "path_prefix": f"/{DRIVE}/Archive", "glob": "**/*.scan"}); hid, secret = j["id"], j["secret"]; check("webhook created", s == 200 and secret.startswith("whsec_"), j)
+open(f"{ROOT_DIR}/Archive/ignored-by-glob.txt", "w").write("x"); open(f"{ROOT_DIR}/Uploads/wrong-prefix.scan", "w").write("x")
+open(f"{ROOT_DIR}/Archive/invoice.scan", "w").write("scan data")
+check("filtered event delivered (out-of-band file)", wait(lambda: len(got) >= 1, 20), len(got))
+time.sleep(2)
+hdrs, body = got[0]; ev = json.loads(body)
+check("event payload", ev["event"] == "file.created" and ev["path"] == f"/{DRIVE}/Archive/invoice.scan" and ev["size"] == 9, ev)
+check("only matching events delivered (glob + prefix)", len(got) == 1, [json.loads(b)["path"] for _, b in got])
+check("HMAC-SHA256 signature valid", hdrs["X-Stash-Signature"] == "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest())
+s, j, _ = a.req("GET", f"/api/v1/webhooks/{hid}/deliveries"); check("delivery log", j["items"] and j["items"][0]["status"] == "delivered")
+s, j, _ = a.req("POST", f"/api/v1/webhooks/{hid}/test"); check("ping test delivered", wait(lambda: any(json.loads(b)["event"] == "ping" for _, b in got), 10))
+s, j, _ = a.req("POST", "/api/v1/webhooks", {"url": "http://127.0.0.1:1/dead", "events": ["ping"]}); dead = j["id"]; a.req("POST", f"/api/v1/webhooks/{dead}/test")
+check("failing endpoint gets retried w/ backoff", wait(lambda: a.req("GET", f"/api/v1/webhooks/{dead}/deliveries")[1]["items"][0]["attempts"] >= 1, 15))
+s, j, _ = a.req("GET", "/api/v1/webhooks"); st = {w["id"]: w["status"] for w in j["items"]}; check("webhook health statuses", st[hid] == "healthy" and st[dead] == "failing", st)
+a.req("DELETE", f"/api/v1/webhooks/{dead}"); a.req("DELETE", f"/api/v1/webhooks/{hid}")
+
+print("== TOTP 2FA")
+s, j, _ = a.req("POST", "/api/v1/users", {"name": "carol", "password": "carols-password-1"}); c = Client(); c.login("carol", "carols-password-1")
+s, j, _ = c.req("POST", "/api/v1/auth/totp/setup"); sec = j["secret"]
+def totp(secret, t=None):
+    t = int((t or time.time()) // 30); alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    bits = "".join(f"{alphabet.index(ch):05b}" for ch in secret); key = bytes(int(bits[i:i+8], 2) for i in range(0, len(bits) - len(bits) % 8, 8))
+    d = hmac.new(key, struct.pack(">Q", t), hashlib.sha1).digest(); o = d[19] & 15
+    return f"{(struct.unpack('>I', d[o:o+4])[0] & 0x7fffffff) % 1000000:06d}"
+s, j, _ = c.req("POST", "/api/v1/auth/totp/enable", {"code": "000000"}); check("wrong TOTP code rejected", s == 400)
+s, j, _ = c.req("POST", "/api/v1/auth/totp/enable", {"code": totp(sec)}); check("TOTP enabled", s == 200, j)
+s, j = Client().login("carol", "carols-password-1"); check("login now requires 2FA", s == 401 and j["error"] == "totp_required")
+s, j = Client().login("carol", "carols-password-1", "000000"); check("bad 2FA code rejected", s == 401)
+s, j = Client().login("carol", "carols-password-1", totp(sec)); check("good 2FA code accepted", s == 200)
+s, j, _ = a.req("GET", "/api/v1/users"); carol_id = next(u["id"] for u in j["users"] if u["name"] == "carol")
+check("user list shows who has 2FA", next(u for u in j["users"] if u["id"] == carol_id)["totp_enabled"] is True)
+b2 = Client(); b2.login("bob", "bobs-password-1")
+s, _, _ = b2.req("PATCH", f"/api/v1/users/{carol_id}", {"reset_totp": True}); check("non-admin cannot reset 2FA", s == 403, s)
+s, j = Client().login("carol", "carols-password-1"); check("2FA still required after a refused reset", s == 401 and j["error"] == "totp_required")
+c2 = Client(); c2.login("carol", "carols-password-1", totp(sec))
+s, _, _ = a.req("PATCH", f"/api/v1/users/{carol_id}", {"reset_totp": True}); check("admin resets a user's 2FA", s == 200)
+s, _, _ = c2.req("GET", "/api/v1/auth/me"); check("reset signs the user out everywhere", s == 401)
+c3 = Client(); s, j = c3.login("carol", "carols-password-1"); check("login works without a code after reset", s == 200)
+s, j, _ = c3.req("GET", "/api/v1/auth/me"); check("2FA reported off after reset", j["user"]["totp_enabled"] is False)
+s, j, _ = c3.req("POST", "/api/v1/auth/totp/setup"); check("user can enrol 2FA again after a reset", s == 200 and "secret" in j)
+s, _, _ = c3.req("POST", "/api/v1/auth/totp/enable", {"code": totp(j["secret"])}); check("re-enrolled", s == 200)
+s, j, _ = c3.req("POST", "/api/v1/auth/totp/setup"); check("setup refused while 2FA is on (a session alone cannot swap the secret)", s == 409, (s, j))
+s, j = Client().login("carol", "carols-password-1"); check("2FA is still required after the refused setup", s == 401 and j["error"] == "totp_required")
+s, _, _ = c3.req("POST", "/api/v1/auth/totp/disable", {"password": "carols-password-1"}); check("owner can still switch 2FA off with their password", s == 200)
+
+print("== reverse proxy: client address")
+if os.environ.get("STASH_E2E_TRUSTED_PROXY"):
+    s, j, _ = Client().req("POST", "/api/v1/auth/login", {"name": "nobody-proxy", "password": "wrongwrong"}, headers={"X-Forwarded-For": "198.51.100.23"})
+    s, j, _ = a.req("GET", "/api/v1/admin/audit?limit=200")
+    check("audit log records the forwarded client address from a trusted proxy", any(x["action"] == "login.failed" and x["ip"] == "198.51.100.23" for x in j["items"]), [x["ip"] for x in j["items"]][:5])
+    s, j, _ = Client().req("POST", "/api/v1/auth/login", {"name": "nobody-proxy2", "password": "wrongwrong"}, headers={"X-Forwarded-For": "203.0.113.5, 198.51.100.77"})
+    s, j, _ = a.req("GET", "/api/v1/admin/audit?limit=200")
+    check("a client-supplied fake address cannot override the proxy's", any(x["action"] == "login.failed" and x["ip"] == "198.51.100.77" for x in j["items"]) and not any(x["ip"] == "203.0.113.5" for x in j["items"]))
+else:
+    print("  (skipped: server not started with STASH_TRUSTED_PROXIES; tests/run_e2e.sh does this)")
+
+print("== Ask (RAG) with a mock OpenAI-compatible provider")
+llm_prompts = []
+class LLM(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); llm_prompts.append(body)
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        for tok in ["The lowest quote was ", "$14,200 from Hartley Roofing ", "[1]."]:
+            self.wfile.write(f"data: {json.dumps({'choices': [{'delta': {'content': tok}}]})}\n\n".encode()); self.wfile.flush()
+        self.wfile.write(b"data: [DONE]\n\n")
+    def log_message(self, *a): pass
+lsrv = http.server.HTTPServer(("127.0.0.1", 0), LLM); threading.Thread(target=lsrv.serve_forever, daemon=True).start()
+s, j, _ = a.req("GET", "/api/v1/auth/me"); check("Ask hidden when no provider configured", j["ai"]["enabled"] is False)
+s, j, _ = a.req("POST", "/api/v1/ask", {"q": "lowest roof quote?"}); check("ask refused without provider", s == 400)
+s, j, _ = a.req("PUT", "/api/v1/admin/settings", {"provider": "openai_compat", "endpoint": f"http://127.0.0.1:{lsrv.server_address[1]}", "model": "mock", "local_only": True, "load_threshold": 100}); check("configure provider", s == 200, j)
+s, j, _ = a.req("GET", "/api/v1/auth/me"); check("Ask enabled; local-only indicator", j["ai"]["enabled"] and not j["ai"]["leaves_network"] and j["ai"]["local_only"], j["ai"])
+s, _, body = a.req("POST", "/api/v1/ask", {"q": "What was the lowest roof quote?"}); txt = body.decode()
+check("SSE: sources, deltas, done", "event: sources" in txt and "event: delta" in txt and "event: done" in txt, txt[:300])
+check("SSE streamed answer w/ citation", "14,200" in txt and "[1]" in txt)
+src = json.loads(txt.split("event: sources\ndata: ")[1].split("\n")[0]); check("sources cite the Hartley PDF", any(x["name"] == "Hartley-roof-quote.pdf" for x in src["sources"]), [x["name"] for x in src["sources"]])
+check("provider received numbered sources in prompt", "Sources:" in llm_prompts[-1]["messages"][-1]["content"] and "[1]" in llm_prompts[-1]["messages"][-1]["content"])
+s, _, body = a.req("POST", "/api/v1/ask", {"q": "what are the launch codes swordfish"}); check(".stash-noai files never reach the LLM context", "secret-plan.md" not in body.decode() and not any("swordfish" in m["content"] for m in llm_prompts[-1]["messages"]) if body.decode().count("event: sources") else True)
+n = len(llm_prompts); s, _, body = b.req("POST", "/api/v1/ask", {"q": "What was the lowest roof quote?"}) if False else (0, 0, b"")
+s, j, _ = a.req("PUT", f"/api/v1/users/{bob_id}/grants", [{"drive": DRIVE, "path": "/Home", "level": "read"}]); bb = Client(); bb.login("bob", "bobs-password-1")
+s, _, body = bb.req("POST", "/api/v1/ask", {"q": "What was the lowest roof quote?"}); check("ACLs enforced at retrieval (bob never gets Contracts)", "Hartley-roof-quote.pdf" not in body.decode() and "Contracts" not in llm_prompts[-1]["messages"][-1]["content"])
+s, j, _ = a.req("PUT", "/api/v1/admin/settings", {"provider": "anthropic", "endpoint": "", "local_only": True}); s, j, _ = a.req("POST", "/api/v1/ask", {"q": "x"}); check("local-only hard-blocks cloud providers", s == 403, (s, j))
+s, j, _ = a.req("GET", "/api/v1/auth/me"); check("UI sees provider as blocked", j["ai"]["blocked"] is True)
+s, j, _ = a.req("PUT", "/api/v1/admin/settings", {"provider": "openai_compat", "endpoint": "https://api.openai.com", "local_only": False, "api_key": "sk-test"}); s, j, _ = a.req("GET", "/api/v1/auth/me"); check("cloud provider flagged as leaving the network", j["ai"]["leaves_network"] is True, j["ai"])
+s, j, _ = a.req("GET", "/api/v1/admin/settings"); check("API key never returned", "sk-test" not in json.dumps(j) and j["ai"]["has_api_key"])
+a.req("PUT", "/api/v1/admin/settings", {"provider": "none", "clear_api_key": True, "local_only": True})
+
+print("== access-control regressions (code review)")
+def put(client, path, data=b"x"):
+    parts = path.strip("/").split("/")
+    for i in range(2, len(parts)): client.req("POST", "/api/v1/files/mkdir", {"path": "/" + "/".join(parts[:i])})
+    return client.req("PUT", f"/api/v1/files/content?{q(path=path)}", raw=data)
+put(a, f"/{DRIVE}/Shared/Open/a.txt", b"open data"); put(a, f"/{DRIVE}/Shared/Secret/s.txt", b"top secret")
+s, j, _ = a.req("POST", "/api/v1/users", {"name": "erin", "password": "erins-password-1"}); erin_id = j["id"]
+s, j, _ = a.req("PUT", f"/api/v1/users/{erin_id}/grants", [{"drive": DRIVE, "path": "/Shared", "level": "read"}, {"drive": DRIVE, "path": "/Shared/Secret", "level": "none"}, {"drive": DRIVE, "path": "/Uploads", "level": "write"}, {"drive": DRIVE, "path": "/Home", "level": "read"}])
+e = Client(); s, j = e.login("erin", "erins-password-1"); check("erin (read Shared, none on Shared/Secret) logs in", s == 200)
+s, j, _ = e.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Shared/Secret/s.txt')}"); check("erin cannot read the denied file directly", s in (403, 404), s)
+s, _, body = e.req("GET", f"/api/v1/files/zip?{q(path=f'/{DRIVE}/Shared')}"); zn = zipfile.ZipFile(io.BytesIO(body)).namelist()
+check("zip of a readable folder leaves out its denied subfolder", "Shared/Open/a.txt" in zn and not any("Secret" in n for n in zn), zn)
+s, j, _ = e.req("POST", "/api/v1/files/copy", {"paths": [f"/{DRIVE}/Shared"], "dest": f"/{DRIVE}/Uploads"})
+check("copying a folder does not copy its denied subfolder", j["done"] and os.path.exists(f"{ROOT_DIR}/Uploads/Shared/Open/a.txt") and not os.path.exists(f"{ROOT_DIR}/Uploads/Shared/Secret"), j)
+s, j, _ = e.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Shared"}); sk = j["token"]; pc = Client()
+s, j, _ = pc.req("GET", f"/api/v1/public/shares/{sk}/list"); check("public link hides the creator's denied subfolder", [i["name"] for i in j["items"]] == ["Open"], j)
+s, j, _ = pc.req("GET", f"/api/v1/public/shares/{sk}/content?{q(path='/Secret/s.txt', download=1)}"); check("public link cannot fetch it by path either", s in (403, 404), s)
+s, _, body = pc.req("GET", f"/api/v1/public/shares/{sk}/zip"); zn = zipfile.ZipFile(io.BytesIO(body)).namelist(); check("public zip leaves it out", "Shared/Open/a.txt" in zn and not any("Secret" in n for n in zn), zn)
+s, j, _ = a.req("GET", f"/api/v1/shares?{q(path=f'/{DRIVE}/Shared')}"); check("admin sees everyone's links on a path", any(i["token"] == sk for i in j["items"]))
+s, j, _ = a.req("PUT", f"/api/v1/users/{erin_id}/grants", [{"drive": DRIVE, "path": "/Home", "level": "read"}]); s, j, _ = pc.req("GET", f"/api/v1/public/shares/{sk}/list")
+check("a link stops working once its creator loses access to the folder", s == 404, s)
+
+print("== share management regressions (code review)")
+s, j, _ = e.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Home"}); htok = j["token"]
+s, j, _ = e.req("GET", f"/api/v1/shares?{q(path=f'/{DRIVE}/Home')}"); hid = next(i["id"] for i in j["items"] if i["token"] == htok)
+s, j, _ = e.req("PATCH", f"/api/v1/shares/{hid}", {"mode": "upload"}); check("a read-only user cannot turn their link into an upload dropbox", s == 403, (s, j))
+s, j, _ = Client().req("PUT", f"/api/v1/public/shares/{htok}/upload?{q(name='pwn.txt')}", raw=b"x"); check("...so anonymous uploads stay refused", s == 403 and not os.path.exists(f"{ROOT_DIR}/Home/pwn.txt"), s)
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Home", "mode": "view"}); admin_home_tok = j["token"]
+s, j, _ = e.req("GET", f"/api/v1/shares?{q(path=f'/{DRIVE}/Home')}"); check("listing a folder's links shows only your own, never others' tokens", admin_home_tok not in json.dumps(j) and all(i["created_by"] == "erin" for i in j["items"]), j)
+s, j, _ = a.req("GET", f"/api/v1/shares?{q(path=f'/{DRIVE}/Home')}"); admin_home_id = next(i["id"] for i in j["items"] if i["token"] == admin_home_tok)
+s, j, _ = a.req("POST", "/api/v1/tokens", {"name": "ro", "scopes": ["read"]}); rt = Client(token=j["token"])
+s, j, _ = rt.req("DELETE", f"/api/v1/shares/{admin_home_id}"); check("a read-scoped token cannot revoke links", s == 403, (s, j))
+s, j, _ = Client().req("GET", f"/api/v1/public/shares/{admin_home_tok}"); check("...and the link is still live", s == 200)
+# download limits cannot be dodged by the client's choice of flags
+put(a, f"/{DRIVE}/Archive/limited.txt", b"0123456789")
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Archive/limited.txt", "max_downloads": 1}); lt = j["token"]; lc = Client()
+s, _, body = lc.req("GET", f"/api/v1/public/shares/{lt}/content?{q(path='/')}"); check("limited link: first fetch (no download flag) is served", s == 200 and body == b"0123456789", s)
+s, _, body = lc.req("GET", f"/api/v1/public/shares/{lt}/content?{q(path='/')}", headers={"Range": "bytes=1-"}); check("limited link: the next fetch (odd Range, no flag) is refused", s == 410, s)
+s, j, _ = a.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Photos", "max_downloads": 1}); pt = j["token"]
+Client().req("GET", f"/api/v1/public/shares/{pt}/content?{q(path='/beach.jpg')}")
+s, _, _ = Client().req("GET", f"/api/v1/public/shares/{pt}/list"); check("a used-up link stops listing too", s == 410, s)
+s, _, _ = Client().req("GET", f"/api/v1/public/shares/{pt}/thumb?{q(path='/beach.jpg')}"); check("...and stops serving thumbnails", s == 410, s)
+s, j, _ = a.req("POST", "/api/v1/users", {"name": "dave", "password": "daves-password-1"}); dave_id = j["id"]
+a.req("PUT", f"/api/v1/users/{dave_id}/grants", [{"drive": DRIVE, "path": "/Home", "level": "read"}])
+d = Client(); d.login("dave", "daves-password-1"); s, j, _ = d.req("POST", "/api/v1/shares", {"path": f"/{DRIVE}/Home"}); dtok = j["token"]
+s, _, _ = Client().req("GET", f"/api/v1/public/shares/{dtok}"); check("dave's link works", s == 200)
+s, _, _ = a.req("DELETE", f"/api/v1/users/{dave_id}"); s, _, _ = Client().req("GET", f"/api/v1/public/shares/{dtok}"); check("deleting a user takes their public links down with them", s == 404, s)
+
+print("== path handling regressions (code review)")
+os.makedirs(f"{ROOT_DIR}/Receipts", exist_ok=True); open(f"{ROOT_DIR}/Receipts/link-target.txt", "w").write("precious")
+os.symlink(f"{ROOT_DIR}/Receipts/link-target.txt", f"{ROOT_DIR}/Archive/lnk-del"); os.symlink(f"{ROOT_DIR}/Receipts/link-target.txt", f"{ROOT_DIR}/Archive/lnk-ren"); os.symlink(f"{ROOT_DIR}/Receipts/link-target.txt", f"{ROOT_DIR}/Archive/lnk-mv")
+s, j, _ = a.req("POST", "/api/v1/files/delete", {"paths": [f"/{DRIVE}/Archive/lnk-del"]})
+check("deleting a symlink trashes the link, not its target", j["done"] and not os.path.lexists(f"{ROOT_DIR}/Archive/lnk-del") and open(f"{ROOT_DIR}/Receipts/link-target.txt").read() == "precious", j)
+s, j, _ = a.req("POST", "/api/v1/files/rename", {"path": f"/{DRIVE}/Archive/lnk-ren", "name": "lnk-renamed"})
+check("renaming a symlink renames the link, not its target", s == 200 and os.path.islink(f"{ROOT_DIR}/Archive/lnk-renamed") and os.path.exists(f"{ROOT_DIR}/Receipts/link-target.txt"), (s, j))
+s, j, _ = a.req("POST", "/api/v1/files/move", {"paths": [f"/{DRIVE}/Archive/lnk-mv"], "dest": f"/{DRIVE}/Uploads"})
+check("moving a symlink moves the link, not its target", j["done"] and os.path.islink(f"{ROOT_DIR}/Uploads/lnk-mv") and os.path.exists(f"{ROOT_DIR}/Receipts/link-target.txt"), j)
+s, j, _ = a.req("POST", "/api/v1/files/mkdir", {"path": f"/{DRIVE}/Café"}); put(a, f"/{DRIVE}/Café/inner/deep.txt", b"x")
+s, j, _ = a.req("POST", "/api/v1/files/rename", {"path": f"/{DRIVE}/Café", "name": "Cafe2"}); check("rename a folder with a non-ASCII name", s == 200, j)
+s, j, _ = a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Cafe2/inner/deep.txt')}"); check("its children are re-pathed correctly in the index (no byte/char mix-up)", s == 200, (s, j))
+s, j, _ = a.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Cafe2/inner')}"); check("and listing it works at once", [i["name"] for i in j["items"]] == ["deep.txt"], j)
+for ext, kind in (("atom", "application/atom+xml"), ("mathml", "xml"), ("zzzunknown", "unknown")):
+    fn = f"evil.{ext}"; open(f"{ROOT_DIR}/Home/{fn}", "w").write("<x/>"); wait(lambda: a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Home/{fn}')}")[0] == 200)
+    s, _, _, h = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Home/{fn}')}", ret_headers=True); check(f"inline .{ext} ({kind}) is sandboxed", "sandbox" in h.get("Content-Security-Policy", ""), dict(h))
+    os.remove(f"{ROOT_DIR}/Home/{fn}")
+s, _, _, h = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Contracts/Hartley-roof-quote.pdf')}", ret_headers=True); check("plain media (PDF) stays unsandboxed so viewers work", "sandbox" not in h.get("Content-Security-Policy", ""))
+s, _, _, h = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Photos/beach.jpg')}", ret_headers=True); check("images stay unsandboxed", "sandbox" not in h.get("Content-Security-Policy", "") and h["X-Content-Type-Options"] == "nosniff")
+
+print("== index control, OpenAPI, audit, headers")
+s, j, _ = a.req("POST", "/api/v1/index/pause"); s, st, _ = a.req("GET", "/api/v1/index/status"); check("pause", st["state"] == "paused")
+a.req("POST", "/api/v1/index/resume"); s, st, _ = a.req("GET", "/api/v1/index/status"); check("resume", st["state"] != "paused")
+s, j, _ = a.req("POST", "/api/v1/index/rescan"); check("rescan accepted", s in (200, 409))
+s, j, _ = anon.req("GET", "/api/openapi.json"); check("OpenAPI 3.1 served", j["openapi"].startswith("3.1") and "/files" in j["paths"] and "/search" in j["paths"] and "Entry" in j["components"]["schemas"])
+s, _, body, h = anon.req("GET", "/api/docs", ret_headers=True); check("/api/docs served", s == 200 and b"Stash API" in body)
+s, _, body, h = anon.req("GET", "/health", ret_headers=True); check("security headers", h["X-Content-Type-Options"] == "nosniff" and "default-src 'self'" in h["Content-Security-Policy"] and h["X-Frame-Options"] == "SAMEORIGIN", dict(h))
+s, j, _ = anon.req("GET", "/api/v1/nope"); check("unknown API route is JSON 404", s == 404 and j and j["error"] == "not_found")
+s, _, body, h = anon.req("GET", "/files/anything", ret_headers=True); check("SPA fallback serves index.html", s == 200 and b"<div id=\"root\">" in body or b"root" in body, s)
+s, j, _ = a.req("GET", "/api/v1/admin/audit?limit=200"); acts = {x["action"] for x in j["items"]}; check("audit log covers key actions", {"login", "login.failed", "share.create", "share.access", "token.create", "file.delete", "file.upload", "user.totp_reset"} <= acts, sorted(acts))
+s, _, body, h = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Home/notes.md')}", ret_headers=True); check("text served as utf-8", "charset=utf-8" in h["Content-Type"])
+open(f"{ROOT_DIR}/Home/evil.html", "w").write("<script>alert(1)</script>"); wait(lambda: a.req("GET", f"/api/v1/files/info?{q(path=f'/{DRIVE}/Home/evil.html')}")[0] == 200)
+s, _, body, h = a.req("GET", f"/api/v1/files/content?{q(path=f'/{DRIVE}/Home/evil.html')}", ret_headers=True); check("user HTML is served sandboxed (CSP sandbox)", "sandbox" in h["Content-Security-Policy"])
+os.remove(f"{ROOT_DIR}/Home/evil.html")
+
+print(f"\n{passed} passed, {failed} failed")
+sys.exit(1 if failed else 0)

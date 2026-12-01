@@ -1,0 +1,32 @@
+[server]
+listen = "0.0.0.0:8080"
+base_url = "https://files.example.com"   # used when building share/MCP links
+config_dir = "/var/lib/stash"            # db, thumbnails, upload scratch (keep OUT of your data roots)
+trash_retention_days = 30
+# secure_cookies = true                  # set when serving over HTTPS
+# trusted_proxies = ["private"]          # reverse proxies whose X-Forwarded-For is trusted: IPs, CIDR ranges or "private"
+
+[[roots]]
+path = "/mnt/nas/data"
+name = "NAS"
+
+# [[roots]]
+# path = "/mnt/nas/photos"
+# name = "Photos"
+# read_only = true
+
+[index]
+semantic = true            # false to disable embeddings
+threads = 1                # indexing threads; raise on beefier hardware
+model = "bge-small-en-v1.5"   # or "multilingual-e5-small"; "none" = built-in hashed fallback (no synonyms)
+download_model = true      # fetch the model from huggingface.co on first start; false for air-gapped (place model.onnx + tokenizer.json in <config_dir>/models/<model>/)
+reconcile_interval = "6h"
+load_threshold = 2.0       # pause indexing above this 1-min load average (0 = never)
+watch = true
+
+[ai]
+provider = "none"          # none | ollama | openai_compat | anthropic
+# endpoint = "http://localhost:11434"
+# model = "llama3.2"
+local_only = true          # hard-block external calls
+# api_key = "..."          # or set it in Admin → Index and AI
