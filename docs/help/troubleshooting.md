@@ -20,7 +20,9 @@ curl http://localhost:8080/health   # {"ok":true,"version":"…"}
 - **You enabled HTTPS cookies but are visiting over plain HTTP.** With `STASH_SECURE_COOKIES=true`, browsers only send the session cookie over HTTPS, so signing in over `http://` appears to succeed and then bounces you back. Use the HTTPS address, or turn the setting off while testing.
 - **Too many attempts.** Sign-in is rate limited (8 failures per user and address per 5 minutes). Wait a few minutes. Behind a reverse proxy, make sure `STASH_TRUSTED_PROXIES` is set; otherwise everyone appears to come from the proxy's address and shares one limit. See [reverse proxies](../getting-started/reverse-proxy.md#tell-stash-which-proxy-to-trust).
 - **Forgot the admin password.** Reset it from the command line: `stash user passwd <name>` (in Docker, `docker compose exec stash stash user passwd <name>`). It prints a new password.
-- **Lost the two-factor device.** Another admin can click **Reset 2FA** on their row in **Admin → Users**. If it's the only admin, run `stash user reset-2fa <name>` on the server. See [two-factor authentication](../guides/users.md#when-someone-loses-their-authenticator).
+- **The passkey button is missing, or adding a passkey fails.** Browsers only allow passkeys on `https://` addresses and `localhost`, and need a host name rather than an IP address. Set `base_url` to the address you type. A passkey made for one host name does not work on another.
+- **"This passkey request came from a different site."** Stash is reached at an address that differs from `base_url` (or from the `Host` header when `base_url` is unset). Open it at the configured address.
+- **Lost the two-factor device or passkeys.** Another admin can click **Reset 2FA** on their row in **Admin → Users**. This removes their authenticator and passkeys. If it's the only admin, run `stash user reset-2fa <name>` on the server. See [two-factor authentication](../guides/users.md#when-someone-loses-their-authenticator).
 
 ## A drive is empty or says permission denied
 

@@ -13,7 +13,7 @@ Open Stash in your browser (<http://localhost:8080> unless you changed the port)
 `stash user add admin --role admin` creates the account without the browser, and prints a generated password if you don't pass `--password`. In Docker: `docker compose exec stash stash user add admin --role admin`.
 :::
 
-Sign-in is rate limited, and sessions last 30 days. You can turn on two-factor authentication from your account menu once you are in. See [Users and permissions](../guides/users.md).
+Sign-in is rate limited, and sessions last 30 days. You can turn on two-factor authentication, or add a passkey, from your account menu once you are in. See [Users and permissions](../guides/users.md).
 
 ## 2. See your drives
 

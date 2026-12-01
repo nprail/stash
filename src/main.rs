@@ -12,6 +12,7 @@ mod fs_api;
 mod hooks;
 mod indexer;
 mod mcp;
+mod passkeys;
 mod model;
 mod scan;
 mod search;
@@ -343,11 +344,14 @@ fn user_cmd(cfg: Config, u: UserCmd) -> Result<()> {
         UserCmd::Reset2fa { name } => {
             let n = db.write(|c| -> rusqlite::Result<usize> {
                 let n = c.execute("UPDATE users SET totp_enabled=0, totp_secret=NULL WHERE name=?", [&name])?;
+                c.execute("DELETE FROM passkeys WHERE user_id=(SELECT id FROM users WHERE name=?)", [&name])?;
                 c.execute("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE name=?)", [&name])?;
+                c.execute("DELETE FROM refresh_tokens WHERE user_id=(SELECT id FROM users WHERE name=?)", [&name])?;
+                c.execute("DELETE FROM access_tokens WHERE user_id=(SELECT id FROM users WHERE name=?)", [&name])?;
                 Ok(n)
             })?;
             if n == 0 { return Err(anyhow!("no such user")); }
-            println!("two-factor authentication is now off for “{name}” (their sessions were signed out)");
+            println!("two-factor authentication and passkeys are now off for “{name}” (their sessions were signed out)");
         }
         UserCmd::List => {
             let rows: Vec<(String, String)> = db.read(|c| -> rusqlite::Result<Vec<(String, String)>> { c.prepare("SELECT name,role FROM users ORDER BY id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect() })?;

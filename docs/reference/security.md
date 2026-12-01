@@ -10,7 +10,9 @@ This page describes what Stash does, so you can judge whether it fits how you pl
 ## Accounts and sessions
 
 - Passwords are hashed with **argon2id**. They are never stored or logged in plain text.
-- **Optional two-factor authentication** (TOTP) per account. Admins can reset it for someone who loses their authenticator, which also signs that user out everywhere.
+- **Optional two-factor authentication** per account: a TOTP authenticator app and/or **passkeys**. Admins can reset it for someone who loses their device, which removes the authenticator and every passkey and signs that user out everywhere.
+- **Passkeys (WebAuthn)** can be the only thing needed to sign in, or the second step after a password. Stash only accepts passkeys that verified the person (PIN, fingerprint or face) and checks the challenge, the site's origin and the signature on every use. It stores only the public key, never a secret. A signature counter that goes backwards (a cloned key) is refused. Adding or removing a passkey asks for the password again.
+- **Refresh tokens** for apps: 15-minute access tokens and single-use, rotating 30-day refresh tokens (90 days at most per sign-in). Reusing a spent refresh token revokes the whole sign-in. Only hashes are stored.
 - Sign-in is **rate limited**: 8 failed attempts per user and address per 5 minutes, 40 per address per 5 minutes. Behind a reverse proxy, [tell Stash which proxy to trust](../getting-started/reverse-proxy.md#tell-stash-which-proxy-to-trust) so these limits and the audit log use the real client address. The forwarded address is believed only from the proxies you list. Unknown usernames take the same time as wrong passwords, so sign-in doesn't reveal which accounts exist.
 - Browser sessions use an **HTTP-only, SameSite=Strict** cookie and expire after 30 days. Session identifiers are stored hashed.
 - **CSRF protection**: every state-changing request from a browser needs a per-session token.
@@ -39,7 +41,7 @@ This page describes what Stash does, so you can judge whether it fits how you pl
 - Optional passwords are stored hashed (argon2id); links can expire and can have a download limit; you can revoke them instantly.
 - Public share endpoints are rate limited, and a share can never reach outside the file or folder it points at, or beyond what its creator may read.
 - A link's token is its only credential, so listing a folder's links shows only your own (admins see all), and revoking needs a write-scoped token.
-- Starting two-factor setup is refused while 2FA is already on, so a stolen session cannot swap the secret. Turning it off needs the password.
+- Starting two-factor setup is refused while 2FA is already on, so a stolen session cannot swap the secret. Turning it off needs the password, as does adding or removing a passkey.
 
 ## Untrusted documents
 
@@ -67,7 +69,7 @@ Know these before you rely on Stash:
 
 - **No built-in HTTPS.** Without a reverse proxy, passwords and files cross your network in clear text.
 - **Trusting a proxy range is a choice.** A broad `STASH_TRUSTED_PROXIES` such as `private` lets any device in that range claim an arbitrary address in the audit log and sidestep the per-address sign-in limit. Prefer the proxy's exact address.
-- **No encryption at rest.** The database (including two-factor secrets) is a normal file in the config folder. Use disk or volume encryption if that matters.
+- **No encryption at rest.** The database (including two-factor secrets and passkey public keys) is a normal file in the config folder. Use disk or volume encryption if that matters.
 - **Admins see everything.** An admin account can read every file in every drive and use any token. Give admin rights sparingly.
 - **MCP and the API are as private as the token.** Anyone holding a token has its access. Restrict tokens to read-only and to specific folders.
 - **Local-only mode covers Ask.** It controls where Stash sends excerpts for answers. It can't control what an external AI client does with files you let it read through MCP.

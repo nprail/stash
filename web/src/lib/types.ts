@@ -15,7 +15,7 @@ export type Token = S['Token']
 // shapes the OpenAPI doc leaves open
 export interface AiStatus { enabled: boolean; blocked?: boolean; provider: string; model?: string; local_only: boolean; leaves_network?: boolean; endpoint_host?: string }
 export interface Me {
-  user: { id: number; name: string; role: 'admin' | 'user' | 'guest'; totp_enabled: boolean; created_at: number }
+  user: { id: number; name: string; role: 'admin' | 'user' | 'guest'; totp_enabled: boolean; passkeys: number; created_at: number }
   csrf: string | null
   ai: AiStatus
   semantic: boolean
@@ -23,7 +23,7 @@ export interface Me {
 }
 export interface Hook { id: number; url: string; events: string[]; path_prefix: string | null; glob: string | null; enabled: boolean; status: 'healthy' | 'failing' | 'pending' | 'none'; last_delivery_at: number | null; last_error: string | null; failed_24h: number; pending: number }
 export interface Delivery { id: number; event: string; status: string; attempts: number; last_error: string | null; response_code: number | null; at: number; next_at: number; payload: unknown }
-export interface UserRow { id: number; name: string; role: 'admin' | 'user'; totp_enabled: boolean; disabled: boolean; created_at: number; grants: { drive: string; path: string; level: Level }[] }
+export interface UserRow { id: number; name: string; role: 'admin' | 'user'; totp_enabled: boolean; passkeys: number; disabled: boolean; created_at: number; grants: { drive: string; path: string; level: Level }[] }
 export interface TrashItem { id: number; name: string; original_path: string; is_dir: boolean; size: number; trashed_at: number; trashed_by: string | null; ext: string | null }
 export interface AuditRow { id: number; at: number; user: string | null; action: string; target: string | null; ip: string | null; detail: string | null }
 export interface SettingsRes {

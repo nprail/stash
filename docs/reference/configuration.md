@@ -88,7 +88,7 @@ Run with it: `stash --config /etc/stash/stash.toml`.
 | Key | Meaning |
 |---|---|
 | `listen` | Address and port. Use `127.0.0.1:8080` to accept only local connections (for example behind a reverse proxy on the same machine). |
-| `base_url` | Public address used for share links. |
+| `base_url` | Public address used for share links. Passkeys are tied to its host name, so set it to the `https://` address people type, especially behind a reverse proxy. |
 | `config_dir` | Database, thumbnails, `models/` and `uploads/`. |
 | `trash_retention_days` | How long deleted items are kept before being removed for good. |
 | `secure_cookies` | Add the `Secure` attribute to the session cookie. |

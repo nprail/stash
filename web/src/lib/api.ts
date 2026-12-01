@@ -33,7 +33,7 @@ async function request<T>(method: string, path: string, o: Opts = {}): Promise<T
   if (!res.ok) {
     let j: Record<string, unknown> = {}
     try { j = await res.json() } catch { /* not json */ }
-    if (res.status === 401 && j.error !== 'totp_required' && !path.startsWith('/auth/login') && !path.startsWith('/public/')) window.dispatchEvent(new Event('stash:unauthorized'))
+    if (res.status === 401 && j.error !== 'totp_required' && j.error !== 'second_factor_required' && !path.startsWith('/auth/login') && !path.startsWith('/auth/passkeys/login') && !path.startsWith('/public/')) window.dispatchEvent(new Event('stash:unauthorized'))
     throw new ApiError(res.status, String(j.error ?? 'error'), String(j.message ?? res.statusText), j)
   }
   if (res.status === 204) return undefined as T
@@ -46,7 +46,7 @@ export const api = {
   post: <T,>(p: string, body?: unknown, query?: Opts['query']) => request<T>('POST', p, { body, query }),
   put: <T,>(p: string, body?: unknown, query?: Opts['query']) => request<T>('PUT', p, { body, query }),
   patch: <T,>(p: string, body?: unknown) => request<T>('PATCH', p, { body }),
-  del: <T,>(p: string) => request<T>('DELETE', p),
+  del: <T,>(p: string, body?: unknown) => request<T>('DELETE', p, { body }),
 }
 
 export const urls = {

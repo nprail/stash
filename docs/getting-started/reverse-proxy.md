@@ -109,7 +109,7 @@ Turn request and response buffering off in the proxy where you can. Stash stream
 
 ## Before you expose it
 
-- Use a strong admin password and consider [two-factor authentication](../guides/users.md#two-factor-authentication).
+- Use a strong admin password and consider [two-factor authentication](../guides/users.md#two-factor-authentication) or [passkeys](../guides/users.md#passkeys). Passkeys need the `https://` address and `base_url` set to it.
 - Give other people their own accounts with only the folders they need.
 - Set `STASH_TRUSTED_PROXIES` so sign-in limits and the audit log see real addresses.
 - Keep Stash updated. See [Upgrading](../guides/upgrading.md).

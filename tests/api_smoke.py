@@ -21,13 +21,22 @@ def check(name, cond, extra=""):
         failed += 1; print(f"  FAIL {name} {extra}")
 
 
+_clients = 0
+
+
 class Client:
     def __init__(self, token=None):
+        global _clients
+        _clients += 1
+        # each client gets its own address (when the server trusts X-Forwarded-For) so the per-address sign-in limits
+        # only bite in the test that exercises them, not because the whole suite signs in from one machine
+        self.ip = f"10.{(_clients >> 8) & 255}.{_clients & 255}.7"
         self.cookies = {}; self.csrf = None; self.token = token
 
     def req(self, method, path, body=None, headers=None, raw=None, ret_headers=False):
         c = http.client.HTTPConnection(H.hostname, H.port, timeout=60)
         hdr = dict(headers or {})
+        if os.environ.get("STASH_E2E_TRUSTED_PROXY"): hdr.setdefault("X-Forwarded-For", self.ip)
         if self.cookies: hdr["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
         if self.token: hdr["Authorization"] = "Bearer " + self.token
         if self.csrf and method not in ("GET", "HEAD"): hdr.setdefault("X-CSRF-Token", self.csrf)
@@ -320,6 +329,149 @@ s, _, _ = c3.req("POST", "/api/v1/auth/totp/enable", {"code": totp(j["secret"])}
 s, j, _ = c3.req("POST", "/api/v1/auth/totp/setup"); check("setup refused while 2FA is on (a session alone cannot swap the secret)", s == 409, (s, j))
 s, j = Client().login("carol", "carols-password-1"); check("2FA is still required after the refused setup", s == 401 and j["error"] == "totp_required")
 s, _, _ = c3.req("POST", "/api/v1/auth/totp/disable", {"password": "carols-password-1"}); check("owner can still switch 2FA off with their password", s == 200)
+
+print("== passkeys (a software authenticator stands in for the browser)")
+try:
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import hashes
+    HAVE_CRYPTO = True
+except Exception:
+    HAVE_CRYPTO = False
+    print("  skip  python 'cryptography' is not installed")
+
+def b64u(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+def unb64u(t): return base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
+def cbor(v):
+    def head(m, n):
+        if n < 24: return bytes([m << 5 | n])
+        if n < 256: return bytes([m << 5 | 24, n])
+        return bytes([m << 5 | 25]) + struct.pack(">H", n)
+    if isinstance(v, int): return head(0, v) if v >= 0 else head(1, -1 - v)
+    if isinstance(v, bytes): return head(2, len(v)) + v
+    if isinstance(v, str): b = v.encode(); return head(3, len(b)) + b
+    if isinstance(v, dict): return head(5, len(v)) + b"".join(cbor(k) + cbor(x) for k, x in v.items())
+    raise TypeError(v)
+
+if HAVE_CRYPTO:
+    ORIGIN = f"{H.scheme}://{H.netloc}"
+    class Authn:
+        def __init__(self): self.key = ec.generate_private_key(ec.SECP256R1()); self.cred = os.urandom(32); self.counter = 0
+        def create(self, opts, flags=0x45, origin=ORIGIN):
+            pk = opts["publicKey"]; n = self.key.public_key().public_numbers()
+            cose = cbor({1: 2, 3: -7, -1: 1, -2: n.x.to_bytes(32, "big"), -3: n.y.to_bytes(32, "big")})
+            cd = json.dumps({"type": "webauthn.create", "challenge": pk["challenge"], "origin": origin}).encode()
+            ad = hashlib.sha256(pk["rp"]["id"].encode()).digest() + bytes([flags]) + struct.pack(">I", 0) + bytes(16) + struct.pack(">H", len(self.cred)) + self.cred + cose
+            return {"challenge_id": opts["challenge_id"], "id": b64u(self.cred), "name": "Test key",
+                    "response": {"clientDataJSON": b64u(cd), "attestationObject": b64u(cbor({"fmt": "none", "attStmt": {}, "authData": ad})), "transports": ["internal"]}}
+        def get(self, opts, flags=0x05, counter=None, handle=None, origin=ORIGIN, sign_with=None, **extra):
+            pk = opts["publicKey"]
+            self.counter = self.counter + 1 if counter is None else counter
+            cd = json.dumps({"type": "webauthn.get", "challenge": pk["challenge"], "origin": origin}).encode()
+            ad = hashlib.sha256(pk["rpId"].encode()).digest() + bytes([flags]) + struct.pack(">I", self.counter)
+            sig = (sign_with or self.key).sign(ad + hashlib.sha256(cd).digest(), ec.ECDSA(hashes.SHA256()))
+            r = {"clientDataJSON": b64u(cd), "authenticatorData": b64u(ad), "signature": b64u(sig)}
+            if handle is not None: r["userHandle"] = b64u(handle)
+            return {"challenge_id": opts["challenge_id"], "id": b64u(self.cred), "response": r, **extra}
+
+    PWD = "carols-password-1"
+    dev = Authn()
+    c4 = Client(); c4.login("carol", PWD)
+    s, j, _ = c4.req("GET", "/api/v1/auth/passkeys"); check("no passkeys to begin with", s == 200 and j["items"] == [])
+    s, _, _ = c4.req("POST", "/api/v1/auth/passkeys/register/begin", {"password": "wrong-password"}); check("adding a passkey asks for the password again", s == 403, s)
+    s, opts, _ = c4.req("POST", "/api/v1/auth/passkeys/register/begin", {"password": PWD})
+    pk = opts.get("publicKey", {})
+    check("creation options ask for a discoverable, user-verified ES256 passkey", s == 200 and pk["rp"]["id"] == H.hostname and pk["authenticatorSelection"]["residentKey"] == "required"
+          and pk["authenticatorSelection"]["userVerification"] == "required" and pk["pubKeyCredParams"][0]["alg"] == -7 and pk["attestation"] == "none", opts)
+    s, j, _ = Client().req("POST", "/api/v1/auth/passkeys/register/finish", dev.create(opts)); check("registering needs a signed-in session", s in (401, 403), s)
+    bad = dev.create(opts, flags=0x41)  # no user verification
+    s, j, _ = c4.req("POST", "/api/v1/auth/passkeys/register/finish", bad); check("a passkey that did not verify the person is refused", s == 400, (s, j))
+    s, opts, _ = c4.req("POST", "/api/v1/auth/passkeys/register/begin", {"password": PWD})
+    s, j, _ = c4.req("POST", "/api/v1/auth/passkeys/register/finish", dev.create(opts, origin="https://evil.example")); check("a request from another site is refused", s == 400, (s, j))
+    s, opts, _ = c4.req("POST", "/api/v1/auth/passkeys/register/begin", {"password": PWD})
+    s, j, _ = c4.req("POST", "/api/v1/auth/passkeys/register/finish", dev.create(opts)); check("passkey registered", s == 200 and j["name"] == "Test key", (s, j))
+    s, j, _ = c4.req("POST", "/api/v1/auth/passkeys/register/finish", dev.create(opts)); check("a registration cannot be replayed", s == 400, (s, j))
+    s, j, _ = c4.req("GET", "/api/v1/auth/passkeys"); pkid = j["items"][0]["id"]; check("passkey listed", len(j["items"]) == 1 and "pubkey" not in json.dumps(j))
+    s, j, _ = c4.req("GET", "/api/v1/auth/me"); check("me reports the passkey count", j["user"]["passkeys"] == 1)
+    s, opts, _ = c4.req("POST", "/api/v1/auth/passkeys/register/begin", {"password": PWD}); check("already-registered passkeys are excluded from new registrations", opts["publicKey"]["excludeCredentials"][0]["id"] == b64u(dev.cred))
+    s, j, _ = c4.req("PATCH", f"/api/v1/auth/passkeys/{pkid}", {"name": "YubiKey"}); check("rename", s == 200)
+
+    # second factor: password first, then the passkey
+    s, j = Client().login("carol", PWD)
+    check("a password alone no longer signs in once a passkey exists", s == 401 and j["error"] == "second_factor_required" and j["passkey"] is True and j["totp"] is False and j["ticket"], j)
+    ticket = j["ticket"]
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {"ticket": "bogus"}); check("an unknown ticket is refused", s == 401, s)
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {"ticket": ticket})
+    check("second-factor options list only this user's passkeys", s == 200 and [x["id"] for x in opts["publicKey"]["allowCredentials"]] == [b64u(dev.cred)], opts)
+    cl = Client()
+    s, j, _ = cl.req("POST", "/api/v1/auth/passkeys/login/finish", dev.get(opts, flags=0x01)); check("a passkey that did not verify the person is refused at sign-in", s == 400, (s, j))
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {"ticket": ticket})
+    s, j, _ = cl.req("POST", "/api/v1/auth/passkeys/login/finish", dev.get(opts, sign_with=ec.generate_private_key(ec.SECP256R1()))); check("a signature from another key is refused", s == 401, (s, j))
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {"ticket": ticket})
+    s, j, _ = cl.req("POST", "/api/v1/auth/passkeys/login/finish", dev.get(opts, ticket=ticket)); check("password + passkey signs in", s == 200 and "stash_session" in cl.cookies, (s, j))
+    s, j, _ = cl.req("GET", "/api/v1/auth/me"); check("...as the right user", j["user"]["name"] == "carol")
+    s, j, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {"ticket": ticket}); check("a ticket works once", s == 401, s)
+
+    # passkey as the only factor
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {})
+    check("passwordless options ask the device which passkey to use", s == 200 and opts["publicKey"]["allowCredentials"] == [] and opts["publicKey"]["userVerification"] == "required", opts)
+    cl = Client(); fin = dev.get(opts, handle=carol_id.to_bytes(8, "big"))
+    s, j, _ = cl.req("POST", "/api/v1/auth/passkeys/login/finish", fin); check("a passkey alone signs in", s == 200 and "stash_session" in cl.cookies, (s, j))
+    s, j, _ = cl.req("GET", "/api/v1/auth/me"); check("...as the owner of that passkey", j["user"]["name"] == "carol")
+    s, j, _ = Client().req("POST", "/api/v1/auth/passkeys/login/finish", fin); check("an assertion cannot be replayed", s == 400, (s, j))
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {})
+    s, j, _ = Client().req("POST", "/api/v1/auth/passkeys/login/finish", dev.get(opts, handle=(carol_id + 1).to_bytes(8, "big"))); check("a user handle that disagrees with our record is refused", s == 401, (s, j))
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {})
+    s, j, _ = Client().req("POST", "/api/v1/auth/passkeys/login/finish", dev.get(opts, counter=1)); check("a signature counter that goes backwards is refused (cloned key)", s == 401, (s, j))
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {})
+    s, j, _ = Client().req("POST", "/api/v1/auth/passkeys/login/finish", dev.get(opts, tokens=True, counter=50)); check("a passkey sign-in can return tokens for apps", s == 200 and j.get("access_token") and j.get("refresh_token"), (s, j))
+    s, opts, _ = Client().req("POST", "/api/v1/auth/passkeys/login/begin", {})
+    s, j, _ = Client().req("POST", "/api/v1/auth/passkeys/login/finish", {**dev.get(opts, counter=60), "id": b64u(os.urandom(32))}); check("an unknown passkey is refused", s == 401, (s, j))
+
+    # removing
+    s, _, _ = c4.req("DELETE", f"/api/v1/auth/passkeys/{pkid}", {"password": "nope-nope-1"}); check("removing a passkey asks for the password", s == 403, s)
+    s, _, _ = c4.req("DELETE", f"/api/v1/auth/passkeys/{pkid}", {"password": PWD}); check("passkey removed", s == 200)
+    s, j = Client().login("carol", PWD); check("password alone works again once the last passkey is gone", s == 200)
+
+    # with both a passkey and TOTP, either works as the second factor; an admin reset clears both
+    s, opts, _ = c4.req("POST", "/api/v1/auth/passkeys/register/begin", {"password": PWD}); dev2 = Authn()
+    s, _, _ = c4.req("POST", "/api/v1/auth/passkeys/register/finish", dev2.create(opts)); check("second passkey registered", s == 200)
+    s, j, _ = c4.req("POST", "/api/v1/auth/totp/setup"); sec2 = j["secret"]; c4.req("POST", "/api/v1/auth/totp/enable", {"code": totp(sec2)})
+    s, j = Client().login("carol", PWD); check("both factors are offered", s == 401 and j["totp"] is True and j["passkey"] is True, j)
+    s, j = Client().login("carol", PWD, totp(sec2)); check("a TOTP code still works when a passkey exists", s == 200)
+    s, j, _ = a.req("GET", "/api/v1/users"); check("user list shows passkey counts", next(u for u in j["users"] if u["id"] == carol_id)["passkeys"] == 1)
+    s, _, _ = a.req("PATCH", f"/api/v1/users/{carol_id}", {"reset_totp": True}); check("admin 2FA reset", s == 200)
+    s, j = Client().login("carol", PWD); check("a 2FA reset also removes passkeys, so the password works again", s == 200)
+    s, j, _ = a.req("GET", "/api/v1/users"); check("no passkeys left after the reset", next(u for u in j["users"] if u["id"] == carol_id)["passkeys"] == 0)
+
+print("== refresh tokens")
+s, _, _ = a.req("POST", "/api/v1/users", {"name": "dora", "password": "doras-password-1"})
+cl = Client(); s, tp, _ = cl.req("POST", "/api/v1/auth/login", {"name": "dora", "password": "doras-password-1", "tokens": True})
+check("signing in with tokens: true returns an access and refresh token", s == 200 and tp["token_type"] == "Bearer" and tp["expires_in"] == 900 and tp["refresh_token"].startswith("srt_") and tp["access_token"].startswith("sat_") and "stash_session" not in cl.cookies, tp)
+t1 = Client(token=tp["access_token"]); s, j, _ = t1.req("GET", "/api/v1/auth/me"); check("the access token authenticates as the user", s == 200 and j["user"]["name"] == "dora")
+s, j, _ = t1.req("GET", f"/api/v1/files?{q(path='/')}"); check("...and reaches the API like a session", s == 200, s)
+s, _, _ = t1.req("POST", "/api/v1/auth/password", {"current": "doras-password-1", "new": "doras-password-2"}); check("account changes still need a real session, not a token", s == 403, s)
+s, tp2, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp["refresh_token"]})
+check("refreshing returns a new pair", s == 200 and tp2["refresh_token"] != tp["refresh_token"] and tp2["access_token"] != tp["access_token"], tp2)
+s, _, _ = t1.req("GET", "/api/v1/auth/me"); check("the old access token stops working once rotated", s == 401, s)
+s, _, _ = Client(token=tp2["access_token"]).req("GET", "/api/v1/auth/me"); check("the new access token works", s == 200)
+s, _, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": "srt_" + "0" * 64}); check("a made-up refresh token is refused", s == 401, s)
+s, tp3, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp2["refresh_token"]}); check("rotation can continue", s == 200)
+s, j, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp2["refresh_token"]}); check("replaying a used refresh token is refused", s == 401, (s, j))
+s, _, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp3["refresh_token"]}); check("...and ends the whole sign-in (the thief's and the owner's copy both die)", s == 401, s)
+s, _, _ = Client(token=tp3["access_token"]).req("GET", "/api/v1/auth/me"); check("...including its access token", s == 401, s)
+s, j, _ = a.req("GET", "/api/v1/admin/audit?limit=200"); check("replay is audited", any(x["action"] == "token.reuse" for x in j["items"]))
+cl = Client(); s, tp, _ = cl.req("POST", "/api/v1/auth/login", {"name": "dora", "password": "doras-password-1", "tokens": True})
+s, _, _ = Client().req("POST", "/api/v1/auth/revoke", {"refresh_token": tp["refresh_token"]}); check("revoke ends a token sign-in", s == 200)
+s, _, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp["refresh_token"]}); check("revoked refresh token is dead", s == 401)
+s, _, _ = Client(token=tp["access_token"]).req("GET", "/api/v1/auth/me"); check("revoked access token is dead", s == 401)
+cl = Client(); s, tp, _ = cl.req("POST", "/api/v1/auth/login", {"name": "dora", "password": "doras-password-1", "tokens": True})
+dora_id = next(u["id"] for u in a.req("GET", "/api/v1/users")[1]["users"] if u["name"] == "dora")
+a.req("PATCH", f"/api/v1/users/{dora_id}", {"password": "doras-password-2"})
+s, _, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp["refresh_token"]}); check("an admin password reset ends token sign-ins", s == 401, s)
+cl = Client(); s, tp, _ = cl.req("POST", "/api/v1/auth/login", {"name": "dora", "password": "doras-password-2", "tokens": True})
+a.req("PATCH", f"/api/v1/users/{dora_id}", {"disabled": True})
+s, _, _ = Client(token=tp["access_token"]).req("GET", "/api/v1/auth/me"); check("disabling a user kills their access tokens", s == 401, s)
+s, _, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp["refresh_token"]}); check("...and their refresh tokens", s == 401, s)
 
 print("== reverse proxy: client address")
 if os.environ.get("STASH_E2E_TRUSTED_PROXY"):

@@ -1,8 +1,11 @@
+import { useQuery } from '@tanstack/react-query'
+import { KeyRound, Trash2 } from 'lucide-react'
 import QRCode from 'qrcode'
 import { useEffect, useState } from 'react'
 import { Dialog } from '@/components/dialog'
 import { Badge, Button, ErrorNote, Field, Input } from '@/components/ui'
 import { api } from '@/lib/api'
+import { addPasskey, passkeysSupported, passkeysUsable } from '@/lib/passkeys'
 import { useMe } from '@/lib/hooks'
 import { queryClient } from '@/lib/queryClient'
 import { toast } from '@/lib/store'
@@ -32,8 +35,14 @@ export function AccountDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   const [code, setCode] = useState('')
   const [pw2, setPw2] = useState('')
   const [err2, setErr2] = useState<unknown>(null)
-  useEffect(() => { if (!open) { setCur(''); setNext(''); setErr(null); setTotp(null); setCode(''); setPw2(''); setErr2(null) } }, [open])
+  const [pkName, setPkName] = useState('')
+  const [pkPw, setPkPw] = useState('')
+  const [pkErr, setPkErr] = useState<unknown>(null)
+  const [pkBusy, setPkBusy] = useState(false)
+  const passkeys = useQuery({ queryKey: ['passkeys'], queryFn: () => api.get<{ items: { id: number; name: string; created_at: number; last_used_at: number | null; synced: boolean }[] }>('/auth/passkeys'), enabled: open })
+  useEffect(() => { if (!open) { setCur(''); setNext(''); setErr(null); setTotp(null); setCode(''); setPw2(''); setErr2(null); setPkName(''); setPkPw(''); setPkErr(null) } }, [open])
   if (!me) return null
+  const refreshPasskeys = async () => { await queryClient.invalidateQueries({ queryKey: ['passkeys'] }); await queryClient.invalidateQueries({ queryKey: ['me'] }) }
   const startTotp = async () => {
     try {
       const r = await api.post<{ secret: string; uri: string }>('/auth/totp/setup')
@@ -80,6 +89,40 @@ export function AccountDialog({ open, onOpenChange }: { open: boolean; onOpenCha
             </div>
           )}
           <ErrorNote error={err2} />
+        </section>
+        <section className="flex flex-col gap-3">
+          <div className="flex items-center gap-3"><h3 className="text-sm font-semibold">Passkeys</h3><Badge tone={me.user.passkeys > 0 ? 'ok' : 'neutral'}>{me.user.passkeys > 0 ? me.user.passkeys : 'None'}</Badge></div>
+          <p className="text-sm text-muted">A passkey (your fingerprint, face, device PIN or a security key) can sign you in on its own. Once you have one, signing in with a password also asks for a passkey or an authenticator code.</p>
+          {(passkeys.data?.items ?? []).length > 0 && (
+            <ul className="divide-y divide-line rounded-lg border border-line">
+              {passkeys.data!.items.map((k) => (
+                <li key={k.id} className="flex items-center gap-3 px-3 py-2.5 text-sm">
+                  <KeyRound className="h-4 w-4 shrink-0 text-muted" aria-hidden />
+                  <div className="min-w-0 flex-1"><div className="truncate font-medium">{k.name}{k.synced && <span className="ml-2 text-xs font-normal text-muted">synced</span>}</div>
+                    <div className="text-xs text-muted">Added {new Date(k.created_at * 1000).toLocaleDateString()} · {k.last_used_at ? `last used ${new Date(k.last_used_at * 1000).toLocaleDateString()}` : 'never used'}</div></div>
+                  <Button size="sm" variant="ghost" aria-label={`Remove ${k.name}`} disabled={!pkPw} title={pkPw ? undefined : 'Enter your password below first'} onClick={async () => {
+                    setPkErr(null)
+                    try { await api.del(`/auth/passkeys/${k.id}`, { password: pkPw }); setPkPw(''); await refreshPasskeys(); toast('Passkey removed') } catch (x) { setPkErr(x) }
+                  }}><Trash2 className="h-4 w-4" aria-hidden /></Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {passkeysUsable() ? (
+            <div className="flex max-w-sm flex-col gap-3">
+              <Field label="Name (optional)" htmlFor="pkn"><Input id="pkn" placeholder="e.g. MacBook, YubiKey" maxLength={60} value={pkName} onChange={(e) => setPkName(e.target.value)} /></Field>
+              <Field label="Your password" htmlFor="pkp" hint="Asked again to add or remove a passkey."><Input id="pkp" type="password" autoComplete="current-password" value={pkPw} onChange={(e) => setPkPw(e.target.value)} /></Field>
+              <div><Button variant="primary" loading={pkBusy} disabled={!pkPw} onClick={async () => {
+                setPkBusy(true); setPkErr(null)
+                try { await addPasskey(pkPw, pkName); setPkName(''); setPkPw(''); await refreshPasskeys(); toast('Passkey added', 'ok') } catch (x) { setPkErr(x) } finally { setPkBusy(false) }
+              }}>Add a passkey</Button></div>
+            </div>
+          ) : passkeysSupported() ? (
+            <p className="text-sm text-muted">Browsers only allow passkeys on secure pages. Open Stash at its https:// address (or on localhost) to add one.</p>
+          ) : (
+            <p className="text-sm text-muted">This browser does not support passkeys.</p>
+          )}
+          <ErrorNote error={pkErr} />
         </section>
       </div>
     </Dialog>

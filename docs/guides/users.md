@@ -1,6 +1,6 @@
 ---
 title: "Users and permissions"
-description: "Accounts, roles, per-folder access, two-factor authentication and sessions."
+description: "Accounts, roles, per-folder access, two-factor authentication, passkeys and sessions."
 ---
 
 # Users and permissions
@@ -49,13 +49,30 @@ Rules to know:
 
 ## Two-factor authentication
 
-Anyone can add a time-based one-time password (TOTP) from their **account menu**: scan the QR code with an authenticator app, enter the six-digit code to confirm, and sign-in then asks for a code. They can turn it off again from the same place. Accounts with it on show a **2FA** badge in **Admin → Users**.
+Anyone can add a time-based one-time password (TOTP) from their **account menu**: scan the QR code with an authenticator app, enter the six-digit code to confirm, and sign-in then asks for a code. They can turn it off again from the same place. Accounts with it on show a **2FA** badge in **Admin → Users**. [Passkeys](#passkeys) are the other option, and the two can be used together.
 
-### When someone loses their authenticator
+## Passkeys
+
+A passkey is a sign-in that lives on a device you own: your phone or laptop (unlocked with a fingerprint, face or PIN), a password manager, or a hardware security key. Add one from your **account menu → Account & security → Passkeys**. Stash asks for your password again before adding or removing one, so a borrowed browser session cannot plant a passkey.
+
+A passkey works in two ways:
+
+- **On its own.** On the sign-in page choose **Sign in with a passkey**. No username or password is needed. Stash requires the passkey to verify you (PIN, fingerprint or face), so one step carries both "something you have" and "something you are or know".
+- **As the second step after a password.** Once an account has a passkey, signing in with a password stops there and asks for a second factor: the passkey, or an authenticator code if you also turned on TOTP. Either works.
+
+You can register up to 10 passkeys (for example a laptop, a phone and a spare security key). Keep a second one somewhere safe.
+
+::: callout note "Passkeys need HTTPS"
+Browsers only allow passkeys on secure pages: an `https://` address, or `localhost`. Over plain `http://nas.local:8080` the button is hidden and the account page explains why. They also need a host name, not a bare IP address. Behind a reverse proxy, set `base_url` (or `STASH_BASE_URL`) to the address people type, because a passkey is tied to that host name. If you change the host name later, existing passkeys stop working and need re-adding (the password still works, and an admin can reset 2FA if someone is locked out).
+:::
+
+Stash supports ES256 passkeys, which covers iCloud Keychain, Google Password Manager, 1Password, Bitwarden, Windows Hello on current hardware and FIDO2 security keys.
+
+### When someone loses their authenticator or passkeys
 
 An admin can switch two-factor off for them: open **Admin → Users**, click **Reset 2FA** on their row and confirm. Stash then:
 
-- turns two-factor off for that account (they can enrol again from their account menu),
+- turns off the authenticator app **and removes every passkey** on that account (they can enrol again from their account menu). Passkeys count as two-factor, so leaving them in place would keep the password from working,
 - signs them out everywhere, in case the lost device was stolen,
 - records the reset in the [audit log](../reference/security.md#audit-log) as `user.totp_reset`.
 
@@ -71,6 +88,8 @@ stash user reset-2fa alice
 ## Sessions and sign-in protection
 
 - Browser sessions last **30 days** and are stored in an HTTP-only, SameSite-strict cookie (marked `Secure` when you [enable it for HTTPS](../getting-started/reverse-proxy.md)).
+- Apps and scripts that sign in as a person (rather than using a fixed API token) get a short-lived access token and a rotating refresh token. See [Refresh tokens](../integrations/rest-api.md#refresh-tokens-for-apps).
+- Changing a password, disabling an account or resetting 2FA ends that person's token sign-ins too.
 - Every state-changing request from a browser carries a CSRF token.
 - Sign-in is **rate limited**: 8 failed attempts per user and address per 5 minutes, and 40 per address per 5 minutes.
 - Passwords are hashed with argon2id.

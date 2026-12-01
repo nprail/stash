@@ -30,13 +30,13 @@ export function UsersTab() {
             <tbody>
               {q.data!.users.map((u) => (
                 <tr key={u.id} className="border-t border-line align-top">
-                  <td className="px-4 py-3"><div className="font-medium">{u.name}{u.id === me.user.id && <span className="ml-2 text-xs text-muted">(you)</span>}</div><div className="mt-0.5 flex gap-1">{u.totp_enabled && <Badge tone="ok">2FA</Badge>}{u.disabled && <Badge tone="bad">Disabled</Badge>}</div></td>
+                  <td className="px-4 py-3"><div className="font-medium">{u.name}{u.id === me.user.id && <span className="ml-2 text-xs text-muted">(you)</span>}</div><div className="mt-0.5 flex gap-1">{u.totp_enabled && <Badge tone="ok">2FA</Badge>}{u.passkeys > 0 && <Badge tone="ok">{u.passkeys === 1 ? 'Passkey' : `${u.passkeys} passkeys`}</Badge>}{u.disabled && <Badge tone="bad">Disabled</Badge>}</div></td>
                   <td className="px-4 py-3"><Badge tone={u.role === 'admin' ? 'primary' : 'neutral'} className="capitalize">{u.role}</Badge></td>
                   <td className="px-4 py-3 text-[13px] text-muted">{u.role === 'admin' ? 'Everything' : u.grants.length === 0 ? 'No access yet' : u.grants.map((g) => `${g.drive}${g.path === '/' ? '' : g.path} (${g.level})`).join(', ')}</td>
                   <td className="whitespace-nowrap px-3 py-2">
                     {u.role !== 'admin' && <Button size="sm" variant="ghost" onClick={() => setAccess(u)}>Access</Button>}
                     <Button size="sm" variant="ghost" onClick={() => setReset(u)}>Reset password</Button>
-                    {u.totp_enabled && <Button size="sm" variant="ghost" onClick={() => setReset2fa(u)}>Reset 2FA</Button>}
+                    {(u.totp_enabled || u.passkeys > 0) && <Button size="sm" variant="ghost" onClick={() => setReset2fa(u)}>Reset 2FA</Button>}
                     {u.id !== me.user.id && <Button size="sm" variant="ghost" onClick={() => patch(u.id, { role: u.role === 'admin' ? 'user' : 'admin' })}>{u.role === 'admin' ? 'Make user' : 'Make admin'}</Button>}
                     {u.id !== me.user.id && <Button size="sm" variant="ghost" onClick={() => patch(u.id, { disabled: !u.disabled })}>{u.disabled ? 'Enable' : 'Disable'}</Button>}
                     {u.id !== me.user.id && <Button size="sm" variant="ghost" className="text-danger" onClick={() => setDel(u)}>Delete</Button>}
@@ -50,7 +50,7 @@ export function UsersTab() {
       <AddUser open={add} onOpenChange={setAdd} onDone={refresh} />
       <AccessDialog user={access} onClose={() => setAccess(null)} onSaved={refresh} />
       <PromptDialog key={reset?.id ?? 0} open={!!reset} onOpenChange={(b) => !b && setReset(null)} title={`Reset password for ${reset?.name}`} label="New password (min 8 characters)" submit="Reset" onSubmit={async (v) => { await api.patch(`/users/${reset!.id}`, { password: v }); toast('Password reset', 'ok') }} />
-      <ConfirmDialog open={!!reset2fa} onOpenChange={(b) => !b && setReset2fa(null)} danger confirm="Reset 2FA" title={`Reset two-factor authentication for ${reset2fa?.name}?`} body="Two-factor sign-in is switched off for this account and, unless it is your own, they are signed out everywhere. They can turn it back on from their account menu. Do this only when you are sure the request comes from them." onConfirm={async () => { await api.patch(`/users/${reset2fa!.id}`, { reset_totp: true }); toast('Two-factor authentication reset'); void refresh() }} />
+      <ConfirmDialog open={!!reset2fa} onOpenChange={(b) => !b && setReset2fa(null)} danger confirm="Reset 2FA" title={`Reset two-factor authentication for ${reset2fa?.name}?`} body="Their authenticator app and all of their passkeys are removed, so the password alone signs in again, and unless it is your own account they are signed out everywhere. They can set up two-factor sign-in again from their account menu. Do this only when you are sure the request comes from them." onConfirm={async () => { await api.patch(`/users/${reset2fa!.id}`, { reset_totp: true }); toast('Two-factor authentication reset'); void refresh() }} />
       <ConfirmDialog open={!!del} onOpenChange={(b) => !b && setDel(null)} danger confirm="Delete user" title={`Delete ${del?.name}?`} body="Their sessions, tokens and grants are removed. Files are never touched." onConfirm={async () => { await api.del(`/users/${del!.id}`); void refresh() }} />
     </Card>
   )

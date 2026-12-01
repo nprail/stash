@@ -48,7 +48,7 @@ Manage accounts without the web app. Useful for first set-up and recovery.
 stash user add alice --role user          # prints a generated password
 stash user add bob --role admin --password 'a-long-passphrase'
 stash user passwd alice                    # set a new random password (or --password)
-stash user reset-2fa alice                 # switch off two-factor for someone who lost their device
+stash user reset-2fa alice                 # remove the authenticator and all passkeys for someone who lost their device
 stash user list
 ```
 

@@ -102,6 +102,22 @@ CREATE TABLE IF NOT EXISTS sessions(
   id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   csrf TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,
   ip TEXT, ua TEXT);
+CREATE TABLE IF NOT EXISTS passkeys(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cred_id TEXT NOT NULL UNIQUE, pubkey BLOB NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL, transports TEXT NOT NULL DEFAULT '[]', backed_up INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL, last_used_at INTEGER);
+CREATE INDEX IF NOT EXISTS passkeys_user ON passkeys(user_id);
+CREATE TABLE IF NOT EXISTS refresh_tokens(
+  id INTEGER PRIMARY KEY, family TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, family_expires_at INTEGER NOT NULL,
+  used_at INTEGER, ip TEXT, ua TEXT);
+CREATE INDEX IF NOT EXISTS refresh_family ON refresh_tokens(family);
+CREATE INDEX IF NOT EXISTS refresh_user ON refresh_tokens(user_id);
+CREATE TABLE IF NOT EXISTS access_tokens(
+  hash TEXT PRIMARY KEY, family TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS access_family ON access_tokens(family);
 CREATE TABLE IF NOT EXISTS grants(
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   root_id INTEGER NOT NULL, root_name TEXT NOT NULL, path_prefix TEXT NOT NULL, level TEXT NOT NULL,
@@ -149,7 +165,7 @@ fn migrate(c: &Connection) -> Result<()> {
 
 /// Tables that cannot be rebuilt from the filesystem (backed up by `stash backup`).
 pub const DURABLE_TABLES: &[&str] =
-    &["meta", "users", "grants", "shares", "api_tokens", "webhooks", "settings", "trash", "audit"];
+    &["meta", "users", "passkeys", "grants", "shares", "api_tokens", "webhooks", "settings", "trash", "audit"];
 
 pub fn now() -> i64 {
     std::time::SystemTime::now()

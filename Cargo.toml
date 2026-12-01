@@ -24,6 +24,8 @@ sha1 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+ciborium = "0.2"
 base64 = "0.22"
 notify = "6"
 ignore = "0.4"

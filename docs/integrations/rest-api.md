@@ -14,6 +14,7 @@ There are two ways to authenticate:
 | | Use for | How |
 |---|---|---|
 | **API token** | Scripts and agents | `Authorization: Bearer stash_…` header. No CSRF token needed. |
+| **Access + refresh token** | Apps that sign a person in | `Authorization: Bearer sat_…` header (15 minutes), renewed with a rotating `srt_…` refresh token. See [below](#refresh-tokens-for-apps). |
 | **Browser session** | The web app | Sign in with `POST /api/v1/auth/login`, keep the `stash_session` cookie, and send the returned `csrf` value in an `X-CSRF-Token` header on every `POST`, `PUT`, `PATCH` and `DELETE`. |
 
 Create a token in **Admin → API and MCP**: choose a name, `read` and/or `write` scope, and optionally restrict it to certain folders. The value starts with `stash_` and is shown once. A token can do no more than the account that created it, and no more than its scopes and paths allow.
@@ -26,8 +27,31 @@ alias s='curl -s -H "Authorization: Bearer $TOKEN"'
 s $STASH/api/v1/drives
 ```
 
+### Refresh tokens for apps
+
+A fixed API token is right for scripts. An app that signs a *person* in (a desktop or mobile client, say) should not keep their password or a never-expiring secret. Ask for tokens at sign-in instead:
+
+```bash
+curl -s $STASH/api/v1/auth/login -H 'Content-Type: application/json' \
+  -d '{"name":"alice","password":"…","tokens":true}'
+# → {"access_token":"sat_…","token_type":"Bearer","expires_in":900,
+#    "refresh_token":"srt_…","refresh_expires_in":2592000}
+```
+
+- The **access token** works like a signed-in session for 15 minutes: send it as `Authorization: Bearer sat_…`. It has the person's full access, with no scope or path limits (create an API token for that), and, like a token, cannot change accounts or settings.
+- When it expires (or you get `401`), exchange the **refresh token** for a fresh pair:
+
+  ```bash
+  curl -s $STASH/api/v1/auth/refresh -H 'Content-Type: application/json' -d '{"refresh_token":"srt_…"}'
+  ```
+
+- Refresh tokens are **single use**. Each exchange returns a new refresh token and invalidates the old access and refresh tokens, so always store the newest pair. Presenting an already-used refresh token ends the whole sign-in (every token from that login) and is recorded in the audit log as `token.reuse`: that is how a stolen copy gets cut off. If a response is lost in transit, the client simply signs in again.
+- A refresh token lasts 30 days from its last use, and a sign-in can be renewed for at most 90 days before the password is needed again.
+- `POST /api/v1/auth/revoke` with `{"refresh_token":"srt_…"}` signs out. Changing the password, disabling the account or resetting 2FA ends all of a person's token sign-ins.
+- If the account needs a second factor, `login` answers `401` with `second_factor_required` (or `totp_required` when TOTP is the only option) and the reply says which are accepted. Send `totp` along with the password for an authenticator code. A passkey as second factor is completed through `/auth/passkeys/login/begin` and `/auth/passkeys/login/finish` using the `ticket` from that reply, passing `"tokens": true` to `finish`; those endpoints speak the browser's [WebAuthn](https://www.w3.org/TR/webauthn-2/) format, so most non-browser clients will want an authenticator code or an API token instead.
+
 ::: callout note "Administrative actions need a browser session"
-Reading and writing files, searching, asking, creating shares and viewing status all work with a token. Changing users, grants, tokens, webhooks and settings, and pausing or re-indexing, require a signed-in admin session and return `403 session required` for tokens.
+Reading and writing files, searching, asking, creating shares and viewing status all work with a token. Changing users, grants, tokens, passkeys, passwords, webhooks and settings, and pausing or re-indexing, require a signed-in browser session and return `403 session required` for tokens.
 :::
 
 ## Paths

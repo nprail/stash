@@ -15,6 +15,9 @@ use serde_json::{json, Value};
 use sha1::Sha1;
 
 const SESSION_TTL: i64 = 30 * 86400;
+const ACCESS_TTL: i64 = 15 * 60;
+const REFRESH_TTL: i64 = 30 * 86400; // each refresh renews this
+const FAMILY_TTL: i64 = 90 * 86400; // ...but a sign-in can be renewed for at most this long, then the password is needed again
 
 pub fn hash_password(pw: &str) -> R<String> {
     let salt = SaltString::generate(&mut rand::rngs::OsRng);
@@ -101,7 +104,7 @@ pub async fn status(State(app): State<App>) -> R<Json<Value>> {
 }
 
 #[derive(Deserialize)]
-pub struct Creds { pub name: String, pub password: String, pub totp: Option<String> }
+pub struct Creds { pub name: String, pub password: String, pub totp: Option<String>, pub tokens: Option<bool> }
 
 pub async fn setup(State(app): State<App>, headers: HeaderMap, ip: ClientIp, Json(b): Json<Creds>) -> R<Response> {
     check_username(&b.name)?;
@@ -125,12 +128,24 @@ pub async fn setup(State(app): State<App>, headers: HeaderMap, ip: ClientIp, Jso
     Ok(json_with_cookie(&app, &tok, SESSION_TTL, json!({"ok": true, "csrf": csrf})))
 }
 
+/// Opens a signed-in session: a cookie for browsers, or (with `tokens`) an access + refresh token pair for apps and scripts.
+pub fn finish_login(app: &App, headers: &HeaderMap, ip: &str, uid: i64, name: &str, tokens: bool, how: &str) -> R<Response> {
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    app.audit(name, "login", name, ip, how);
+    if tokens {
+        let body = app.db.write(|c| -> Result<Value, ApiError> { Ok(mint_tokens(c, uid, None, ip, &ua)?) })?;
+        return Ok(Json(body).into_response());
+    }
+    let (tok, csrf) = create_session(app, uid, ip, &ua)?;
+    Ok(json_with_cookie(app, &tok, SESSION_TTL, json!({"ok": true, "csrf": csrf})))
+}
+
 pub async fn login(State(app): State<App>, headers: HeaderMap, ip: ClientIp, Json(b): Json<Creds>) -> R<Response> {
     app.rate_limit(&format!("login:{}:{}", ip.0, b.name.to_lowercase()), 8, 300)?;
     app.rate_limit(&format!("login-ip:{}", ip.0), 40, 300)?;
     let name = b.name.clone();
     let row = app.rd(move |c| {
-        Ok(c.query_row("SELECT id,pw_hash,totp_secret,totp_enabled,disabled FROM users WHERE name=?", [&name], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?))).ok())
+        Ok(c.query_row("SELECT id,pw_hash,totp_secret,totp_enabled,disabled,(SELECT COUNT(*) FROM passkeys WHERE user_id=users.id) FROM users WHERE name=?", [&name], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?))).ok())
     }).await?;
     let pw = b.password.clone();
     let hash = row.as_ref().map(|r| r.1.clone()).unwrap_or_else(|| "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$K8B3n0vYQhJk1c0uQm0n0m2e6zq7Y6XhE1o9d8b3h5E".into());
@@ -139,19 +154,97 @@ pub async fn login(State(app): State<App>, headers: HeaderMap, ip: ClientIp, Jso
         app.audit(&b.name, "login.failed", &b.name, &ip.0, why);
         ApiError::unauthorized("invalid username or password")
     };
-    let Some((uid, _, totp_secret, totp_enabled, disabled)) = row else { return Err(fail(&app, "unknown user")) };
+    let Some((uid, _, totp_secret, totp_enabled, disabled, passkeys)) = row else { return Err(fail(&app, "unknown user")) };
     if !ok || disabled != 0 { return Err(fail(&app, "bad password")); }
-    if totp_enabled != 0 {
+    // A password alone is not enough once a second factor exists: a TOTP code, or a passkey.
+    if totp_enabled != 0 || passkeys > 0 {
         let code = b.totp.clone().unwrap_or_default();
-        if code.is_empty() {
-            return Ok((axum::http::StatusCode::UNAUTHORIZED, Json(json!({"error": "totp_required", "message": "two-factor code required"}))).into_response());
+        if code.is_empty() || totp_enabled == 0 {
+            let mut body = json!({"error": "totp_required", "message": "two-factor code required", "totp": totp_enabled != 0, "passkey": passkeys > 0});
+            if passkeys > 0 {
+                body["error"] = json!("second_factor_required");
+                body["message"] = json!("use a passkey or a two-factor code");
+                body["ticket"] = json!(crate::passkeys::issue_ticket(uid, &b.name));
+            }
+            return Ok((axum::http::StatusCode::UNAUTHORIZED, Json(body)).into_response());
         }
         if !totp_verify(totp_secret.as_deref().unwrap_or(""), &code) { return Err(fail(&app, "bad totp")); }
     }
+    finish_login(&app, &headers, &ip.0, uid, &b.name, b.tokens == Some(true), "")
+}
+
+// ── access + refresh tokens (for apps and scripts; browsers keep using the cookie) ──
+
+/// Issues a short-lived access token and a single-use refresh token. `family` continues an existing sign-in.
+fn mint_tokens(c: &rusqlite::Connection, uid: i64, family: Option<(&str, i64)>, ip: &str, ua: &str) -> rusqlite::Result<Value> {
+    let n = now();
+    c.execute("DELETE FROM access_tokens WHERE expires_at<?", [n])?;
+    c.execute("DELETE FROM refresh_tokens WHERE family_expires_at<?", [n])?;
+    let (fam, fam_exp) = match family { Some((f, e)) => (f.to_string(), e), None => (rand_token(16), n + FAMILY_TTL) };
+    let (access, refresh) = (format!("sat_{}", rand_token(24)), format!("srt_{}", rand_token(32)));
+    let refresh_exp = (n + REFRESH_TTL).min(fam_exp);
+    c.execute("INSERT INTO access_tokens(hash,family,user_id,expires_at) VALUES(?,?,?,?)", params![sha256_hex(&access), fam, uid, n + ACCESS_TTL])?;
+    c.execute("INSERT INTO refresh_tokens(family,user_id,hash,created_at,expires_at,family_expires_at,ip,ua) VALUES(?,?,?,?,?,?,?,?)",
+        params![fam, uid, sha256_hex(&refresh), n, refresh_exp, fam_exp, ip, ua.chars().take(200).collect::<String>()])?;
+    Ok(json!({"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL, "refresh_token": refresh, "refresh_expires_in": refresh_exp - n}))
+}
+
+/// Ends every token-based sign-in for a user (password changed, account disabled, 2FA reset).
+pub fn revoke_user_tokens(c: &rusqlite::Connection, uid: i64) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM refresh_tokens WHERE user_id=?", [uid])?;
+    c.execute("DELETE FROM access_tokens WHERE user_id=?", [uid])?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct RefreshIn { pub refresh_token: String }
+
+pub async fn refresh(State(app): State<App>, headers: HeaderMap, ip: ClientIp, Json(b): Json<RefreshIn>) -> R<Json<Value>> {
+    app.rate_limit(&format!("refresh:{}", ip.0), 60, 300)?;
+    let h = sha256_hex(b.refresh_token.trim());
     let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let (tok, csrf) = create_session(&app, uid, &ip.0, &ua)?;
-    app.audit(&b.name, "login", &b.name, &ip.0, "");
-    Ok(json_with_cookie(&app, &tok, SESSION_TTL, json!({"ok": true, "csrf": csrf})))
+    let ip2 = ip.0.clone();
+    let out = app.wr(move |c| {
+        let tx = c.transaction()?;
+        let row: Option<(i64, String, i64, i64, i64, Option<i64>, i64)> = tx.query_row(
+            "SELECT r.id,r.family,r.user_id,r.expires_at,r.family_expires_at,r.used_at,u.disabled FROM refresh_tokens r JOIN users u ON u.id=r.user_id WHERE r.hash=?",
+            [&h], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))).ok();
+        let Some((id, family, uid, exp, fam_exp, used, disabled)) = row else { return Err(ApiError::unauthorized("invalid refresh token")) };
+        let n = now();
+        let kill = |tx: &rusqlite::Transaction| -> rusqlite::Result<()> {
+            tx.execute("DELETE FROM refresh_tokens WHERE family=?", [&family])?;
+            tx.execute("DELETE FROM access_tokens WHERE family=?", [&family])?;
+            Ok(())
+        };
+        // A token that was already exchanged is being replayed: either a thief or a client that lost a response.
+        // Both are handled the same way, by ending the whole sign-in so the stolen copy stops working.
+        if used.is_some() { kill(&tx)?; tx.commit()?; return Ok((Err("reused"), uid)); }
+        if exp < n || fam_exp < n || disabled != 0 { kill(&tx)?; tx.commit()?; return Err(ApiError::unauthorized("refresh token expired, sign in again")); }
+        tx.execute("UPDATE refresh_tokens SET used_at=? WHERE id=?", params![n, id])?;
+        tx.execute("DELETE FROM access_tokens WHERE family=?", [&family])?;
+        let body = mint_tokens(&tx, uid, Some((&family, fam_exp)), &ip2, &ua)?;
+        tx.commit()?;
+        Ok((Ok(body), uid))
+    }).await?;
+    match out {
+        (Ok(body), _) => Ok(Json(body)),
+        (Err(_), uid) => {
+            app.audit("", "token.reuse", &uid.to_string(), &ip.0, "refresh token replayed; sign-in revoked");
+            Err(ApiError::unauthorized("refresh token was already used, so this sign-in was ended: sign in again"))
+        }
+    }
+}
+
+pub async fn revoke(State(app): State<App>, Json(b): Json<RefreshIn>) -> R<Json<Value>> {
+    let h = sha256_hex(b.refresh_token.trim());
+    app.wr(move |c| {
+        if let Ok(f) = c.query_row("SELECT family FROM refresh_tokens WHERE hash=?", [&h], |r| r.get::<_, String>(0)) {
+            c.execute("DELETE FROM refresh_tokens WHERE family=?", [&f])?;
+            c.execute("DELETE FROM access_tokens WHERE family=?", [&f])?;
+        }
+        Ok(())
+    }).await?;
+    Ok(Json(json!({"ok": true})))
 }
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap, SessionAuth(p, _): SessionAuth) -> R<Response> {
@@ -169,7 +262,7 @@ pub async fn logout(State(app): State<App>, headers: HeaderMap, SessionAuth(p, _
 
 pub async fn me(State(app): State<App>, headers: HeaderMap, Auth(p): Auth) -> R<Json<Value>> {
     let uid = p.user_id;
-    let (totp, created) = app.rd(move |c| Ok(c.query_row("SELECT totp_enabled,created_at FROM users WHERE id=?", [uid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?)).await?;
+    let (totp, created, passkeys) = app.rd(move |c| Ok(c.query_row("SELECT totp_enabled,created_at,(SELECT COUNT(*) FROM passkeys WHERE user_id=?1) FROM users WHERE id=?1", [uid], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?)).await?;
     // csrf token for the cookie session
     let mut csrf = Value::Null;
     if let Some(c) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
@@ -182,7 +275,7 @@ pub async fn me(State(app): State<App>, headers: HeaderMap, Auth(p): Auth) -> R<
     }
     let role = match p.role { Role::Admin => "admin", Role::User => "user", Role::Guest => "guest" };
     Ok(Json(json!({
-        "user": {"id": p.user_id, "name": p.name, "role": role, "totp_enabled": totp != 0, "created_at": created},
+        "user": {"id": p.user_id, "name": p.name, "role": role, "totp_enabled": totp != 0, "passkeys": passkeys, "created_at": created},
         "csrf": csrf,
         "ai": crate::ask::public_status(&app),
         "semantic": app.settings.read().semantic,
@@ -199,7 +292,7 @@ pub async fn change_password(State(app): State<App>, SessionAuth(p, _): SessionA
     let cur: String = app.rd(move |c| Ok(c.query_row("SELECT pw_hash FROM users WHERE id=?", [uid], |r| r.get(0))?)).await?;
     let (c2, n2) = (b.current.clone(), b.new.clone());
     let new_hash = crate::fs_api::blocking(move || { if !verify_password(&c2, &cur) { return Err(ApiError::forbidden("current password is incorrect")); } hash_password(&n2) }).await?;
-    app.wr(move |c| { c.execute("UPDATE users SET pw_hash=? WHERE id=?", params![new_hash, uid])?; Ok(()) }).await?;
+    app.wr(move |c| { c.execute("UPDATE users SET pw_hash=? WHERE id=?", params![new_hash, uid])?; revoke_user_tokens(c, uid)?; Ok(()) }).await?;
     app.audit(&p.name, "user.password", &p.name, &p.ip, "");
     Ok(Json(json!({"ok": true})))
 }
@@ -257,8 +350,8 @@ fn admin_only(p: &Principal) -> R<()> {
 pub async fn users_list(State(app): State<App>, Auth(p): Auth) -> R<Json<Value>> {
     admin_only(&p)?;
     app.rd(|c| {
-        let mut st = c.prepare("SELECT id,name,role,totp_enabled,disabled,created_at FROM users ORDER BY id")?;
-        let users: Vec<Value> = st.query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?, "totp_enabled": r.get::<_, i64>(3)? != 0, "disabled": r.get::<_, i64>(4)? != 0, "created_at": r.get::<_, i64>(5)?})))?.flatten().collect();
+        let mut st = c.prepare("SELECT id,name,role,totp_enabled,disabled,created_at,(SELECT COUNT(*) FROM passkeys WHERE user_id=users.id) FROM users ORDER BY id")?;
+        let users: Vec<Value> = st.query_map([], |r| Ok(json!({"id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "role": r.get::<_, String>(2)?, "totp_enabled": r.get::<_, i64>(3)? != 0, "disabled": r.get::<_, i64>(4)? != 0, "created_at": r.get::<_, i64>(5)?, "passkeys": r.get::<_, i64>(6)?})))?.flatten().collect();
         let mut gs = c.prepare("SELECT user_id,root_name,path_prefix,level FROM grants ORDER BY id")?;
         let grants: Vec<(i64, Value)> = gs.query_map([], |r| Ok((r.get::<_, i64>(0)?, json!({"drive": r.get::<_, String>(1)?, "path": r.get::<_, String>(2)?, "level": r.get::<_, String>(3)?}))))?.flatten().collect();
         let users: Vec<Value> = users.into_iter().map(|mut u| {
@@ -312,14 +405,16 @@ pub async fn user_patch(State(app): State<App>, SessionAuth(p, _): SessionAuth, 
         if reset_totp {
             // lost or compromised authenticator: switch two-factor off, and sign the user out everywhere
             // (except the admin doing it to themselves, who is already signed in)
+            // "2FA" means every second factor: with a passkey on file the password alone would still be refused
             c.execute("UPDATE users SET totp_enabled=0, totp_secret=NULL WHERE id=?", [id])?;
-            if !own { c.execute("DELETE FROM sessions WHERE user_id=?", [id])?; }
+            c.execute("DELETE FROM passkeys WHERE user_id=?", [id])?;
+            if !own { c.execute("DELETE FROM sessions WHERE user_id=?", [id])?; revoke_user_tokens(c, id)?; }
         }
-        if let Some(h) = hash { c.execute("UPDATE users SET pw_hash=? WHERE id=?", params![h, id])?; }
+        if let Some(h) = hash { c.execute("UPDATE users SET pw_hash=? WHERE id=?", params![h, id])?; revoke_user_tokens(c, id)?; }
         if let Some(r) = role { c.execute("UPDATE users SET role=? WHERE id=?", params![r, id])?; }
         if let Some(d) = disabled {
             c.execute("UPDATE users SET disabled=? WHERE id=?", params![d as i64, id])?;
-            if d { c.execute("DELETE FROM sessions WHERE user_id=?", [id])?; }
+            if d { c.execute("DELETE FROM sessions WHERE user_id=?", [id])?; revoke_user_tokens(c, id)?; }
         }
         Ok(())
     }).await?;

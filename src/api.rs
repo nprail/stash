@@ -1,7 +1,7 @@
 //! Router assembly, embedded SPA, security headers, OpenAPI document.
 
 use crate::app::*;
-use crate::{admin, ask, auth, fs_api, hooks, mcp, shares};
+use crate::{admin, ask, auth, fs_api, hooks, mcp, passkeys, shares};
 use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderValue, StatusCode, Uri};
@@ -56,6 +56,14 @@ pub fn router(app: App) -> Router {
         .route("/auth/totp/setup", post(auth::totp_setup))
         .route("/auth/totp/enable", post(auth::totp_enable))
         .route("/auth/totp/disable", post(auth::totp_disable))
+        .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/revoke", post(auth::revoke))
+        .route("/auth/passkeys", get(passkeys::list))
+        .route("/auth/passkeys/register/begin", post(passkeys::register_begin))
+        .route("/auth/passkeys/register/finish", post(passkeys::register_finish))
+        .route("/auth/passkeys/login/begin", post(passkeys::login_begin))
+        .route("/auth/passkeys/login/finish", post(passkeys::login_finish))
+        .route("/auth/passkeys/:id", patch(passkeys::rename).delete(passkeys::remove))
         // files
         .route("/drives", get(fs_api::drives))
         .route("/files", get(fs_api::list))
@@ -150,6 +158,15 @@ const ROUTES: &[RouteDoc] = &[
     ("post", "/auth/totp/setup", "auth", "Generate a TOTP secret", "", "", "TotpSetup"),
     ("post", "/auth/totp/enable", "auth", "Enable TOTP with a valid code", "", "CodeBody", "Ok"),
     ("post", "/auth/totp/disable", "auth", "Disable TOTP (requires password)", "", "CodeBody", "Ok"),
+    ("post", "/auth/refresh", "auth", "Exchange a refresh token for a new access + refresh token (the old refresh token stops working)", "", "RefreshRequest", "TokenPair"),
+    ("post", "/auth/revoke", "auth", "End a token sign-in (revokes the refresh token and its access tokens)", "", "RefreshRequest", "Ok"),
+    ("get", "/auth/passkeys", "auth", "List your passkeys", "", "", ""),
+    ("post", "/auth/passkeys/register/begin", "auth", "Start adding a passkey (asks for your password); returns WebAuthn creation options", "", "PasswordBody", ""),
+    ("post", "/auth/passkeys/register/finish", "auth", "Finish adding a passkey with the browser's attestation", "", "", "Ok"),
+    ("post", "/auth/passkeys/login/begin", "auth", "Start a passkey sign-in; returns WebAuthn request options", "", "", ""),
+    ("post", "/auth/passkeys/login/finish", "auth", "Finish a passkey sign-in with the browser's assertion (sets the session cookie, or returns tokens with `tokens: true`)", "", "", "Ok"),
+    ("patch", "/auth/passkeys/{id}", "auth", "Rename a passkey", "", "", "Ok"),
+    ("delete", "/auth/passkeys/{id}", "auth", "Remove a passkey (requires password)", "", "PasswordBody", "Ok"),
     ("get", "/drives", "files", "List drives you can access", "", "", "Drives"),
     ("get", "/files", "files", "List a folder (keyset pagination)", "path,sort,order,cursor,limit,q,type", "", "ListResponse"),
     ("get", "/files/info", "files", "File metadata (optionally content hash)", "path,hash", "", "FileInfo"),
@@ -221,7 +238,10 @@ fn schemas() -> Value {
             "mime": {"type": ["string", "null"]}, "ext": {"type": ["string", "null"]}, "access": {"$ref": "#/components/schemas/Level"}}), &["id", "name", "path", "is_dir", "size", "mtime", "access"]),
         "ListResponse": obj(json!({"path": s("string"), "name": s("string"), "access": {"$ref": "#/components/schemas/Level"}, "read_only": s("boolean"),
             "items": arr("Entry"), "next_cursor": {"type": ["string", "null"]}, "total": s("integer")}), &["path", "items"]),
-        "Credentials": obj(json!({"name": s("string"), "password": s("string"), "totp": s("string")}), &["name", "password"]),
+        "Credentials": obj(json!({"name": s("string"), "password": s("string"), "totp": s("string"), "tokens": s("boolean")}), &["name", "password"]),
+        "RefreshRequest": obj(json!({"refresh_token": s("string")}), &["refresh_token"]),
+        "PasswordBody": obj(json!({"password": s("string")}), &["password"]),
+        "TokenPair": obj(json!({"access_token": s("string"), "token_type": s("string"), "expires_in": s("integer"), "refresh_token": s("string"), "refresh_expires_in": s("integer")}), &["access_token", "refresh_token"]),
         "AuthStatus": obj(json!({"needs_setup": s("boolean"), "version": s("string")}), &["needs_setup"]),
         "SearchSnippetPart": obj(json!({"t": s("string"), "h": s("boolean")}), &["t", "h"]),
         "SearchHit": json!({"allOf": [{"$ref": "#/components/schemas/Entry"}, obj(json!({"score": s("number"), "relevance": s("integer"),
@@ -256,7 +276,7 @@ fn schemas() -> Value {
         "PasswordChange": obj(json!({"current": s("string"), "new": s("string")}), &["current", "new"]),
         "CodeBody": obj(json!({"code": s("string"), "password": s("string")}), &[]),
         "TotpSetup": obj(json!({"secret": s("string"), "uri": s("string")}), &["secret"]),
-        "Me": obj(json!({"user": obj(json!({"id": s("integer"), "name": s("string"), "role": s("string"), "totp_enabled": s("boolean")}), &["id", "name", "role"]), "csrf": {"type": ["string", "null"]}}), &["user"]),
+        "Me": obj(json!({"user": obj(json!({"id": s("integer"), "name": s("string"), "role": s("string"), "totp_enabled": s("boolean"), "passkeys": s("integer")}), &["id", "name", "role"]), "csrf": {"type": ["string", "null"]}}), &["user"]),
         "Drives": obj(json!({"drives": {"type": "array", "items": obj(json!({"name": s("string"), "path": s("string"), "read_only": s("boolean"), "access": {"$ref": "#/components/schemas/Level"}}), &["name", "path"])}}), &["drives"]),
         "FileInfo": json!({"allOf": [{"$ref": "#/components/schemas/Entry"}, obj(json!({"hash": {"type": ["string", "null"]}, "chunks": s("integer")}), &[])]}),
         "WriteResult": obj(json!({"path": s("string"), "size": s("integer")}), &["path"]),
@@ -286,7 +306,7 @@ pub fn openapi_doc() -> Value {
         if !req.is_empty() { op["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"$ref": format!("#/components/schemas/{req}")}}}}); }
         let ok = if resp.is_empty() { json!({"description": "OK"}) } else { json!({"description": "OK", "content": {"application/json": {"schema": {"$ref": format!("#/components/schemas/{resp}")}}}}) };
         op["responses"] = json!({"200": ok, "default": {"description": "Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}});
-        if !path.starts_with("/public") && !path.starts_with("/auth/status") && !path.starts_with("/auth/login") && !path.starts_with("/auth/setup") {
+        if !path.starts_with("/public") && !path.starts_with("/auth/status") && !path.starts_with("/auth/login") && !path.starts_with("/auth/setup") && !path.starts_with("/auth/refresh") && !path.starts_with("/auth/revoke") && !path.starts_with("/auth/passkeys/login") {
             op["security"] = json!([{"bearer": []}, {"cookie": []}]);
         }
         let entry = paths.entry(path.to_string()).or_insert_with(|| json!({}));

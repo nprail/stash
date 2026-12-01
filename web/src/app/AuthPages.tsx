@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
-import { Layers } from 'lucide-react'
+import { KeyRound, Layers } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Button, ErrorNote, Field, Input, Spinner } from '@/components/ui'
 import { api, ApiError } from '@/lib/api'
+import { passkeysSupported, passkeysUsable, signInWithPasskey } from '@/lib/passkeys'
 import { queryClient } from '@/lib/queryClient'
 
 function Shell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
@@ -30,28 +31,49 @@ export function LoginPage() {
   const [pw, setPw] = useState('')
   const [code, setCode] = useState('')
   const [needCode, setNeedCode] = useState(false)
+  const [second, setSecond] = useState<{ ticket?: string; totp: boolean; passkey: boolean } | null>(null)
   const [err, setErr] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
   if (status.isLoading) return <div className="flex h-full items-center justify-center"><Spinner /></div>
   if (status.data?.needs_setup) return <Navigate to="/setup" replace />
+  const done = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['me'] })
+    nav((loc.state as { from?: string } | null)?.from ?? '/files', { replace: true })
+  }
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setBusy(true); setErr(null)
     try {
       await api.post('/auth/login', { name, password: pw, totp: code || undefined })
-      await queryClient.invalidateQueries({ queryKey: ['me'] })
-      nav((loc.state as { from?: string } | null)?.from ?? '/files', { replace: true })
+      await done()
     } catch (x) {
-      if (x instanceof ApiError && x.code === 'totp_required') { setNeedCode(true); setErr(null) } else setErr(x)
+      if (x instanceof ApiError && (x.code === 'totp_required' || x.code === 'second_factor_required')) {
+        setNeedCode(x.data.totp !== false); setSecond({ ticket: x.data.ticket as string | undefined, totp: x.data.totp !== false, passkey: x.data.passkey === true }); setErr(null)
+      } else setErr(x)
     } finally { setBusy(false) }
   }
+  const passkey = async (ticket?: string) => {
+    setBusy(true); setErr(null)
+    try { await signInWithPasskey(ticket); await done() } catch (x) { setErr(x) } finally { setBusy(false) }
+  }
+  const canPasskey = passkeysUsable()
+  const passkeyOnly = second?.passkey && !second.totp
   return (
     <Shell title="Sign in to Stash" subtitle="Your files, on your hardware.">
       <form onSubmit={submit} className="flex flex-col gap-4">
         <Field label="Username" htmlFor="u"><Input id="u" autoFocus autoComplete="username" value={name} onChange={(e) => setName(e.target.value)} required /></Field>
         <Field label="Password" htmlFor="p"><Input id="p" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required /></Field>
-        {needCode && <Field label="Two-factor code" htmlFor="c" hint="From your authenticator app."><Input id="c" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} required /></Field>}
+        {needCode && <Field label="Two-factor code" htmlFor="c" hint={second?.passkey ? 'From your authenticator app, or use your passkey below.' : 'From your authenticator app.'}><Input id="c" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} required={!second?.passkey} /></Field>}
+        {second?.passkey && !canPasskey && <p className="text-sm text-muted">This account uses a passkey as its second step, but passkeys only work over HTTPS (or on localhost). Open Stash at its https:// address{second.totp ? ' or use your authenticator code' : ''}.</p>}
         <ErrorNote error={err} />
-        <Button type="submit" variant="primary" size="lg" loading={busy}>Sign in</Button>
+        {!passkeyOnly && <Button type="submit" variant="primary" size="lg" loading={busy}>Sign in</Button>}
+        {second?.passkey && canPasskey && <Button type="button" variant={passkeyOnly ? 'primary' : 'secondary'} size="lg" loading={busy} onClick={() => void passkey(second.ticket)}><KeyRound className="h-4 w-4" aria-hidden />Use your passkey</Button>}
+        {!second && canPasskey && (
+          <>
+            <div className="flex items-center gap-3 text-xs text-muted"><span className="h-px flex-1 bg-line" />or<span className="h-px flex-1 bg-line" /></div>
+            <Button type="button" variant="secondary" size="lg" loading={busy} onClick={() => void passkey()}><KeyRound className="h-4 w-4" aria-hidden />Sign in with a passkey</Button>
+          </>
+        )}
+        {!second && passkeysSupported() && !canPasskey && <p className="text-center text-xs text-muted">Passkeys need an https:// address.</p>}
       </form>
     </Shell>
   )

@@ -43,5 +43,5 @@ A REST API with an OpenAPI spec, signed webhooks, and an MCP server so Claude an
 | **Deploy** | One binary with the web app embedded, or one Docker Compose file |
 | **Storage** | Your directory, untouched. A small SQLite database for the index, users and shares |
 | **Search** | Names, full text, and meaning, fused into one ranked list |
-| **Access control** | Local accounts, optional two-factor authentication, per-folder read/write grants |
+| **Access control** | Local accounts, optional two-factor authentication, passkeys, per-folder read/write grants |
 | **Licence** | [MIT](https://github.com/nprail/stash/blob/main/LICENSE) |

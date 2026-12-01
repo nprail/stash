@@ -586,13 +586,23 @@ pub async fn authenticate(parts: &Parts, app: &App) -> R<(Principal, Option<Stri
             let ip2 = ip.clone();
             return app
                 .wr(move |c| {
-                    let row = c
-                        .query_row(
+                    let row = c.query_row(
                             "SELECT t.id,t.scopes,t.path_prefixes,u.id,u.name,u.role,u.disabled,t.last_used_at FROM api_tokens t JOIN users u ON u.id=t.user_id WHERE t.hash=? AND t.revoked_at IS NULL",
                             [&hash],
                             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<i64>>(7)?)),
-                        )
-                        .map_err(|_| ApiError::unauthorized("invalid token"))?;
+                        );
+                    let Ok(row) = row else {
+                        // not an API token: it may be a short-lived access token from a refresh-token sign-in (acts as the user, no scope limits)
+                        let at = c.query_row(
+                            "SELECT u.id,u.name,u.role,u.disabled,a.expires_at FROM access_tokens a JOIN users u ON u.id=a.user_id WHERE a.hash=?",
+                            [&hash],
+                            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)),
+                        ).map_err(|_| ApiError::unauthorized("invalid token"))?;
+                        if at.4 < now() { return Err(ApiError::unauthorized("access token expired: use your refresh token")); }
+                        if at.3 != 0 { return Err(ApiError::unauthorized("user disabled")); }
+                        let grants = load_grants(c, at.0)?;
+                        return Ok((Principal { user_id: at.0, name: at.1, role: Role::parse(&at.2), grants: Arc::new(grants), token: None, ip: ip2 }, None));
+                    };
                     if row.6 != 0 { return Err(ApiError::unauthorized("user disabled")); }
                     let n = now();
                     if row.7.map_or(true, |l| n - l > 60) {
