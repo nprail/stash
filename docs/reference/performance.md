@@ -27,7 +27,7 @@ There are **no benchmarks on a Raspberry Pi 4** or on low-end NAS processors yet
 
 - **Browsing and search without semantic search:** tens of megabytes plus SQLite's cache.
 - **Semantic search** adds the model while it is loaded (a few hundred MB while embedding) and **384 bytes of RAM per indexed chunk** for the vectors. A rough rule: one chunk per 220 words of text, so 100,000 text-heavy documents of five chunks each is about 500,000 chunks, or roughly **190 MB** of vectors.
-- Files that have no extractable text (photos, video, audio, archives) cost almost nothing: they are in the file index but produce no chunks.
+- Files that have no extractable text (video, audio, archives) cost almost nothing: they are in the file index but produce no chunks. With OCR available, every image over 4 KB is read by Tesseract, which takes seconds each on small hardware; on a photo-heavy library set `ocr = false` or accept a long first index.
 
 If memory is tight, set `STASH_SEMANTIC=false` (or `STASH_MODEL=none` to keep a tiny built-in fallback). Everything except meaning-based matching keeps working.
 

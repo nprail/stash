@@ -5,7 +5,7 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -22,12 +22,107 @@ const TEXT_EXTS: &[&str] = &[
     "gradle", "properties", "svg", "jsonl", "ndjson", "mobileconfig", "plist",
 ];
 const OFFICE_EXTS: &[&str] = &["docx", "xlsx", "pptx", "pdf"];
+/// Image formats Tesseract can read. Only extracted when OCR is available.
+pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "bmp", "gif", "webp"];
+/// Images smaller than this are icons or thumbnails, not scans; skipping them saves a lot of work in photo libraries.
+pub const OCR_MIN_BYTES: u64 = 4 * 1024;
 
 pub fn can_extract(ext: &str) -> bool {
     let e = ext.to_ascii_lowercase();
-    TEXT_EXTS.contains(&e.as_str()) || OFFICE_EXTS.contains(&e.as_str())
+    TEXT_EXTS.contains(&e.as_str()) || OFFICE_EXTS.contains(&e.as_str()) || (ocr_enabled() && IMAGE_EXTS.contains(&e.as_str()))
 }
-pub fn all_exts() -> Vec<&'static str> { TEXT_EXTS.iter().chain(OFFICE_EXTS.iter()).copied().collect() }
+pub fn all_exts() -> Vec<&'static str> {
+    let mut v: Vec<&'static str> = TEXT_EXTS.iter().chain(OFFICE_EXTS.iter()).copied().collect();
+    if ocr_enabled() { v.extend(IMAGE_EXTS.iter().copied()); }
+    v
+}
+pub fn is_image_ext(ext: &str) -> bool { IMAGE_EXTS.contains(&ext.to_ascii_lowercase().as_str()) }
+
+// ───────────── OCR (Tesseract + poppler, run as child processes of the sandboxed worker) ─────────────
+
+#[derive(Debug, Clone)]
+pub struct Ocr { pub langs: String, pub max_pages: u32, pub pdf: bool }
+static OCR: std::sync::OnceLock<Option<Ocr>> = std::sync::OnceLock::new();
+
+fn which(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
+}
+
+/// Decide once at start-up whether OCR is on: configured, and `tesseract` is installed.
+pub fn init_ocr(cfg: &crate::config::IndexCfg) -> Option<Ocr> {
+    let o = if cfg.ocr && which("tesseract").is_some() {
+        Some(Ocr { langs: cfg.ocr_languages.clone(), max_pages: cfg.ocr_max_pages.max(1), pdf: which("pdftoppm").is_some() })
+    } else { None };
+    let _ = OCR.set(o.clone());
+    o
+}
+pub fn ocr_enabled() -> bool { matches!(OCR.get(), Some(Some(_))) }
+pub fn ocr() -> Option<Ocr> { OCR.get().cloned().flatten() }
+/// Signature of the OCR set-up; when it changes, files are queued to be read again.
+pub fn ocr_signature() -> Option<String> { ocr().map(|o| format!("{}:{}", o.langs, o.pdf as u8)) }
+
+fn alnum(s: &str) -> usize { s.chars().filter(|c| c.is_alphanumeric()).count() }
+
+/// Drop the noise OCR produces on photos and textures: keep lines that are mostly letters and digits.
+fn clean_ocr(raw: &str) -> String {
+    let mut out = String::new();
+    for line in raw.lines() {
+        let l = line.trim();
+        let n = l.chars().filter(|c| !c.is_whitespace()).count();
+        let a = alnum(l);
+        if a >= 3 && a * 10 >= n * 6 { out.push_str(l); out.push('\n'); }
+    }
+    if alnum(&out) < 4 { String::new() } else { out }
+}
+
+fn run_tesseract(img: &Path, langs: &str) -> Result<String> {
+    let tess = which("tesseract").ok_or_else(|| anyhow!("tesseract is not installed"))?;
+    let out = Command::new(tess).arg(img).arg("stdout").args(["-l", langs])
+        .env("OMP_THREAD_LIMIT", "1").stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+    if !out.status.success() { return Err(anyhow!("tesseract failed ({})", out.status)); }
+    Ok(clean_ocr(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn worker_ocr() -> Result<Ocr> {
+    if std::env::var("STASH_OCR").as_deref() != Ok("1") { return Err(anyhow!("OCR is off")); }
+    Ok(Ocr {
+        langs: std::env::var("STASH_OCR_LANGS").unwrap_or_else(|_| "eng".into()),
+        max_pages: std::env::var("STASH_OCR_PAGES").ok().and_then(|v| v.parse().ok()).unwrap_or(20),
+        pdf: which("pdftoppm").is_some(),
+    })
+}
+
+fn extract_image(path: &Path) -> Result<Vec<Segment>> {
+    let o = worker_ocr()?;
+    let t = run_tesseract(path, &o.langs)?;
+    Ok(vec![Segment { loc: "Image (OCR)".into(), text: t }])
+}
+
+/// Render a scanned PDF's pages to images with `pdftoppm`, then read each one.
+fn ocr_pdf(path: &Path, o: &Ocr) -> Result<Vec<Segment>> {
+    if !o.pdf { return Err(anyhow!("pdftoppm is not installed")); }
+    let pp = which("pdftoppm").ok_or_else(|| anyhow!("pdftoppm is not installed"))?;
+    let dir = std::env::temp_dir().join(format!("stash-ocr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let _guard = DirGuard(dir.clone());
+    let st = Command::new(pp).args(["-r", "150", "-gray", "-png", "-l"]).arg(o.max_pages.to_string())
+        .arg(path).arg(dir.join("p")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    if !st.success() { return Err(anyhow!("pdftoppm failed ({st})")); }
+    let mut pages: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)?.flatten().filter_map(|e| {
+        let p = e.path();
+        let n: u32 = p.file_stem()?.to_str()?.rsplit('-').next()?.parse().ok()?;
+        Some((n, p))
+    }).collect();
+    pages.sort();
+    let mut out = vec![];
+    for (n, p) in pages {
+        let t = run_tesseract(&p, &o.langs)?;
+        out.push(Segment { loc: format!("Page {n} (OCR)"), text: t });
+    }
+    Ok(out)
+}
+struct DirGuard(PathBuf);
+impl Drop for DirGuard { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 pub fn is_text_ext(ext: &str) -> bool { TEXT_EXTS.contains(&ext.to_ascii_lowercase().as_str()) }
 
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
@@ -41,6 +136,7 @@ pub fn extract_file(path: &Path, ext: &str) -> Result<Vec<Segment>> {
         "docx" => extract_docx(path)?,
         "xlsx" => extract_xlsx(path)?,
         "pptx" => extract_pptx(path)?,
+        _ if is_image_ext(&e) => extract_image(path)?,
         _ => extract_plain(path, &e)?,
     };
     // global cap
@@ -100,8 +196,18 @@ fn unescape(s: &str) -> String {
 }
 
 fn extract_pdf(path: &Path) -> Result<Vec<Segment>> {
-    let pages = pdf_extract::extract_text_by_pages(path).map_err(|e| anyhow!("pdf: {e}"))?;
-    Ok(pages.into_iter().enumerate().map(|(i, t)| Segment { loc: format!("Page {}", i + 1), text: t }).collect())
+    let text = pdf_extract::extract_text_by_pages(path).map_err(|e| anyhow!("pdf: {e}"));
+    let segs: Vec<Segment> = match &text {
+        Ok(pages) => pages.iter().enumerate().map(|(i, t)| Segment { loc: format!("Page {}", i + 1), text: t.clone() }).collect(),
+        Err(_) => vec![],
+    };
+    // A PDF with (almost) no text layer is a scan: read its pages as images instead.
+    if segs.iter().map(|s| alnum(&s.text)).sum::<usize>() < 20 {
+        if let Ok(o) = worker_ocr() {
+            if let Ok(scanned) = ocr_pdf(path, &o) { if !scanned.is_empty() { return Ok(scanned); } }
+        }
+    }
+    text.map(|_| segs)
 }
 
 fn zip_entry(z: &mut zip::ZipArchive<std::fs::File>, name: &str) -> Result<String> {
@@ -212,6 +318,11 @@ pub fn extract_sandboxed(path: &Path, ext: &str, timeout: Duration, mem_mb: u64)
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(exe);
     cmd.arg("extract-worker").arg(path).arg(ext).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // Own process group, so a timeout also stops the tesseract/pdftoppm children it started.
+    cmd.process_group(0);
+    if let Some(o) = ocr() {
+        cmd.env("STASH_OCR", "1").env("STASH_OCR_LANGS", &o.langs).env("STASH_OCR_PAGES", o.max_pages.to_string());
+    }
     let cpu = timeout.as_secs().max(1);
     unsafe {
         cmd.pre_exec(move || {
@@ -243,8 +354,10 @@ pub fn extract_sandboxed(path: &Path, ext: &str, timeout: Duration, mem_mb: u64)
             Some(s) => break s,
             None => {
                 if start.elapsed() > timeout {
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("stash-ocr-{}", child.id())));
                     let _ = reader.join();
                     return Err(anyhow!("extractor timed out"));
                 }

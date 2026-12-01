@@ -31,9 +31,22 @@ Results only ever include files you have permission to read.
 Stash extracts text from:
 
 - plain text and source code (including `.md`, `.csv`, `.json`, `.yaml`, `.html`, `.log` and many more),
-- **PDF**, **Word (.docx)**, **Excel (.xlsx)** and **PowerPoint (.pptx)** files.
+- **PDF**, **Word (.docx)**, **Excel (.xlsx)** and **PowerPoint (.pptx)** files,
+- text inside **images and scanned PDFs**, when [OCR](#text-in-images-and-scans-ocr) is available.
 
-At most about 2 MB of text is read from any one file. Older binary Office formats (`.doc`, `.xls`, `.ppt`), OpenDocument files and scanned documents are searchable by **name** but not by content, because Stash does not do OCR yet.
+At most about 2 MB of text is read from any one file. Older binary Office formats (`.doc`, `.xls`, `.ppt`) and OpenDocument files are searchable by **name** but not by content.
+
+### Text in images and scans (OCR)
+
+With [Tesseract](https://github.com/tesseract-ocr/tesseract) installed, Stash reads the text in pictures (PNG, JPEG, TIFF, BMP, GIF and WebP) and in PDFs that are only scanned pages, and searches it like any other text. A receipt photographed on your phone is found by "plumbing" or by the amount on it. Results from OCR are labelled **Image (OCR)** or **Page 3 (OCR)**.
+
+- **The container image already includes it.** Elsewhere, install `tesseract-ocr` (and `poppler-utils`, for scanned PDFs) with your package manager. Stash checks at start-up and logs `OCR on` or `OCR off`.
+- **It runs in the background**, on the same polite single thread as the rest of indexing. Reading one image takes a second or two on a PC and several on a Raspberry Pi, so a large photo library takes a while the first time. If you only care about documents, set `ocr = false`.
+- **Photos are fine.** Text that OCR finds in a picture with no real writing in it is thrown away, and images under 4 KB are skipped.
+- **Other languages.** Install the Tesseract language pack and set `ocr_languages`, for example `"eng+deu"`. Stash re-reads your images when you change it.
+- **Limits.** Scanned PDFs are read up to `ocr_max_pages` pages (20 by default). A PDF that has some real text is read normally and is not run through OCR. Handwriting and low-quality scans read poorly.
+
+OCR runs inside the same sandbox as other extraction, so a malicious image cannot take the server down.
 
 Extraction of untrusted files runs in a sandboxed worker process, so a malformed file cannot crash the server (see [Security](../reference/security.md)).
 

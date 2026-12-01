@@ -129,9 +129,12 @@ fn process_file(app: &App, file_id: i64) -> anyhow::Result<()> {
     let abs = real_path(&root, &row.path, true).map_err(|e| anyhow::anyhow!("{:?}", e))?;
     let max = app.cfg.index.max_extract_mb * 1024 * 1024;
     let mut segs = vec![];
-    if (row.size as u64) <= max && !row.ext.is_empty() {
-        let t = Duration::from_secs(app.cfg.index.extract_timeout_secs);
-        segs = extract::extract_sandboxed(&abs, &row.ext, t, 1024)?;
+    let ocr_kind = extract::ocr_enabled() && (extract::is_image_ext(&row.ext) || row.ext.eq_ignore_ascii_case("pdf"));
+    let too_small = extract::is_image_ext(&row.ext) && (row.size as u64) < extract::OCR_MIN_BYTES;
+    if (row.size as u64) <= max && !row.ext.is_empty() && !too_small {
+        let mut t = Duration::from_secs(app.cfg.index.extract_timeout_secs);
+        if ocr_kind { t = t.max(Duration::from_secs(app.cfg.index.ocr_timeout_secs)); }
+        segs = extract::extract_sandboxed(&abs, &row.ext, t, if ocr_kind { 2048 } else { 1024 })?;
     }
     let chunks = extract::chunk_segments(&segs);
     let embed_on = app.settings.read().semantic && !row.noai;
@@ -225,6 +228,25 @@ pub fn ensure_model(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// When OCR is on and its set-up changed since the last start (first enabled, or new languages), queue every
+/// image, and every PDF that yielded no text, to be read again.
+pub fn ensure_ocr(app: &App) -> anyhow::Result<()> {
+    let Some(sig) = extract::ocr_signature() else { return Ok(()) };
+    let imgs = extract::IMAGE_EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(",");
+    app.db.write(|c| -> rusqlite::Result<()> {
+        let cur: Option<String> = c.query_row("SELECT value FROM meta WHERE key='ocr_sig'", [], |r| r.get(0)).ok();
+        if cur.as_deref() == Some(sig.as_str()) { return Ok(()); }
+        let n = c.execute(&format!(
+            "INSERT INTO jobs(kind,payload,state,run_at) SELECT 'index', CAST(id AS TEXT), 'pending', 0 FROM files \
+             WHERE is_dir=0 AND size>={} AND (ext IN ({imgs}) OR (ext='pdf' AND NOT EXISTS (SELECT 1 FROM chunks WHERE file_id=files.id))) \
+             ON CONFLICT(kind,payload) DO UPDATE SET state='pending'", extract::OCR_MIN_BYTES), [])?;
+        if n > 0 { tracing::info!("OCR is on: reading {n} images and scanned PDFs in the background"); }
+        c.execute("INSERT INTO meta(key,value) VALUES('ocr_sig',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&sig])?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
 /// Load persisted embeddings into the in-memory vector index at startup.
 pub fn load_vectors(app: &App) -> anyhow::Result<usize> {
     let mut count = 0;
@@ -313,7 +335,7 @@ pub fn status(app: &App) -> Value {
         "failed": app.idx.failed.load(Ordering::Relaxed),
         "progress": progress, "eta_secs": eta, "jobs_per_sec": jobs_per_s, "chunks_per_sec": chunks_per_s,
         "threads": app.cfg.index.threads, "load": load_avg(), "load_threshold": st.load_threshold,
-        "semantic": st.semantic, "vectors_in_memory": app.vec.read().len(),
+        "semantic": st.semantic, "ocr": extract::ocr_enabled(), "vectors_in_memory": app.vec.read().len(),
         "model": {
             "name": embedder::model_name(), "dim": embedder::dim(),
             "kind": if embedder::neural() { "onnx" } else { "builtin" },

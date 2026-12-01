@@ -133,6 +133,13 @@ fn open_state(cfg: Config, need_roots: bool) -> Result<(App, tokio::sync::mpsc::
     std::fs::create_dir_all(&cfg.server.config_dir)?;
     let config_dir = std::fs::canonicalize(&cfg.server.config_dir)?;
     let db = db::Db::open(&config_dir.join("stash.db"))?;
+    if need_roots {
+        match extract::init_ocr(&cfg.index) {
+            Some(o) => tracing::info!("OCR on (languages: {}{})", o.langs, if o.pdf { "" } else { "; scanned PDFs need pdftoppm, which is not installed" }),
+            None if cfg.index.ocr => tracing::info!("OCR off: tesseract is not installed"),
+            None => {}
+        }
+    }
     if need_roots && cfg.index.semantic {
         match model::try_load(&cfg.index.model, &config_dir, cfg.index.threads) {
             Ok(true) => tracing::info!("embedding model: {}", embedder::model_name()),
@@ -212,6 +219,7 @@ async fn serve(cfg: Config) -> Result<()> {
     hooks::spawn(app.clone(), rx);
     // vectors → memory, in the background so startup stays instant
     indexer::ensure_model(&app)?;
+    indexer::ensure_ocr(&app)?;
     { let a = app.clone(); std::thread::spawn(move || match indexer::load_vectors(&a) { Ok(n) => tracing::info!("loaded {n} vectors"), Err(e) => tracing::warn!("vector load failed: {e}") }); }
     indexer::spawn_workers(app.clone());
     // first run: fetch the neural model in the background, then swap it in and re-embed

@@ -68,6 +68,10 @@ load_threshold = 2.0           # pause indexing above this 1-minute load average
 watch = true                   # live filesystem watching
 extract_timeout_secs = 30      # per-file limit for reading text out of a document
 max_extract_mb = 64            # skip text extraction for files bigger than this
+ocr = true                     # read text in images and scanned PDFs, if tesseract is installed
+ocr_languages = "eng"          # Tesseract language codes, e.g. "eng+deu"
+ocr_max_pages = 20             # scanned PDFs: read at most this many pages
+ocr_timeout_secs = 120         # longest time one image or PDF may take
 
 [ai]
 provider = "none"              # none | ollama | openai_compat | anthropic
@@ -105,6 +109,7 @@ One block per folder to serve. `path` is required. `name` sets the drive name (n
 | `load_threshold` | Pause indexing while the 1-minute system load average is above this. `0` disables the check. |
 | `watch` | Watch folders for live changes. If you have a huge library and hit OS limits on watched folders, set this to `false` and rely on the periodic scan. |
 | `extract_timeout_secs`, `max_extract_mb` | Safety limits for reading text from documents. |
+| `ocr`, `ocr_languages`, `ocr_max_pages`, `ocr_timeout_secs` | Reading text in images and scanned PDFs. Needs `tesseract` (and `pdftoppm`, for PDFs) installed; otherwise OCR stays off. See [Search](../guides/search.md#text-in-images-and-scans-ocr). |
 
 ### `[ai]`
 

@@ -1,5 +1,5 @@
 """Generate the fixture tree that tests/api_smoke.py expects. Usage: mkfix.py <dir>  (needs ffmpeg for the image/video/audio fixtures)."""
-import os, zipfile, sys, subprocess
+import os, zipfile, sys, subprocess, shutil
 root = sys.argv[1]
 def w(path, data, mode='w'):
     p = os.path.join(root, path); os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -79,3 +79,7 @@ with zipfile.ZipFile(os.path.join(root,"archive.zip"),'w') as z: z.writestr("a.t
 # many files folder for virtualization
 os.makedirs(os.path.join(root,"Bulk"), exist_ok=True)
 for i in range(1500): open(os.path.join(root,"Bulk",f"file-{i:04d}.txt"),"w").write(f"bulk file {i}\n")
+# OCR fixtures: a picture of text and a PDF that is only a picture (no text layer)
+os.makedirs(os.path.join(root, "Scans"), exist_ok=True)
+for f in ("receipt.png", "scan.pdf"):
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", f), os.path.join(root, "Scans", f))

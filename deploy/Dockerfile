@@ -18,7 +18,7 @@ COPY --from=web /web/dist ./web/dist
 RUN cargo build --release && cp target/release/stash /stash
 
 FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates libstdc++6 wget \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr poppler-utils ca-certificates libstdc++6 wget \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -u 1001 -m stash && mkdir -p /data /config && chown stash /config
 COPY --from=build /stash /usr/local/bin/stash

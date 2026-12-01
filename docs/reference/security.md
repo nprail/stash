@@ -43,7 +43,7 @@ This page describes what Stash does, so you can judge whether it fits how you pl
 
 ## Untrusted documents
 
-Reading text out of PDFs and Office files is a classic source of crashes and exploits, so Stash does it in a **separate worker process** with limits on CPU time, memory and output size and a hard wall-clock timeout. If a malformed file crashes or hangs the worker, only that file's text extraction fails. The server carries on.
+Reading text out of PDFs, Office files and images is a classic source of crashes and exploits, so Stash does it in a **separate worker process** with limits on CPU time, memory and output size and a hard wall-clock timeout. If a malformed file crashes or hangs the worker, only that file's text extraction fails. The server carries on. OCR (Tesseract and poppler) runs as children of that worker and is stopped with it on a timeout.
 
 ## Web hardening
 

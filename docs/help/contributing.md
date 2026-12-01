@@ -20,7 +20,7 @@ Thanks for helping. Stash is a Rust server with an embedded React app, plus this
 
 ## Build and run
 
-You need Rust (stable), Node.js 22, a C/C++ toolchain and, optionally, `ffmpeg`.
+You need Rust (stable), Node.js 22, a C/C++ toolchain and, optionally, `ffmpeg`, `tesseract-ocr` and `poppler-utils`.
 
 ```bash
 # the web app (embedded into the binary at compile time, so build it first)
@@ -47,10 +47,10 @@ cd web && STASH_URL=http://127.0.0.1:8080 npm run gen:api
 
 ```bash
 cargo test                # unit tests
-tests/run_e2e.sh          # builds disposable fixtures, starts a server, runs the 209 API checks
+tests/run_e2e.sh          # builds disposable fixtures, starts a server, runs the 213 API checks
 ```
 
-`run_e2e.sh` needs `python3` and `ffmpeg`, downloads the search model on first run (set `STASH_MODEL_CACHE=<dir>` to reuse it), and never touches your files. The suite covers sign-in, CSRF, rate limits, permissions, uploads, trash, move detection, search, shares, tokens, MCP, webhooks, two-factor, Ask (against a mock provider), path safety and zip downloads. CI runs it on every push and pull request.
+`run_e2e.sh` needs `python3` and `ffmpeg` (and `tesseract-ocr` with `poppler-utils`, or the OCR checks are skipped), downloads the search model on first run (set `STASH_MODEL_CACHE=<dir>` to reuse it), and never touches your files. The suite covers sign-in, CSRF, rate limits, permissions, uploads, trash, move detection, search, shares, tokens, MCP, webhooks, two-factor, Ask (against a mock provider), path safety and zip downloads. CI runs it on every push and pull request.
 
 ## Documentation
 

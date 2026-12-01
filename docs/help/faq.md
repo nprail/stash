@@ -39,7 +39,9 @@ Yes. Create accounts and give each person access to specific folders; see [Users
 
 ## Can I search inside scanned PDFs and images?
 
-Not yet. Stash has no OCR, so scanned documents are found by name only. Photos are not searched by content either.
+Yes, if Tesseract is installed (the container image includes it). Stash reads the text in images and in scanned PDFs and searches it like any other text. It works in the background, so a big library takes a while the first time. See [Text in images and scans](../guides/search.md#text-in-images-and-scans-ocr).
+
+It reads *text* in pictures. It does not search a photo by what it shows, so "the beach" will not find a beach photo.
 
 ## Why doesn't searching "invoice" find a file about a "bill"?
 

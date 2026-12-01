@@ -23,6 +23,8 @@ download_model = true      # fetch the model from huggingface.co on first start;
 reconcile_interval = "6h"
 load_threshold = 2.0       # pause indexing above this 1-min load average (0 = never)
 watch = true
+ocr = true                 # read text in images and scanned PDFs when `tesseract` is installed
+ocr_languages = "eng"       # e.g. "eng+deu" (install the language pack too)
 
 [ai]
 provider = "none"          # none | ollama | openai_compat | anthropic

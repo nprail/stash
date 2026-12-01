@@ -45,7 +45,7 @@ The account Stash runs as can't read that folder.
 - **New or changed files aren't found yet.** Name search works at once; content and meaning-based search need the file to be indexed. Check the **Queue** on **Admin → Index and AI**.
 - **Indexing says "throttled".** The machine's load is above the limit (default 2). Raise the load threshold, or set it to 0 to never pause.
 - **Meaning-based search isn't finding synonyms.** The model may still be downloading, may have failed to download (the model field on the admin page shows the fallback), or semantic search is off. See [Search](../guides/search.md#the-embedding-model).
-- **A scanned PDF or an old `.doc` isn't searchable by content.** Stash can't read scanned images (no OCR yet) or older binary Office formats. They are still found by name.
+- **A scanned PDF or an image isn't searchable by content.** Check the start-up log for `OCR on`. If it says `OCR off`, install `tesseract-ocr` (and `poppler-utils` for scanned PDFs) and restart; Stash then reads the images and scans already in your library. Also check that the file is over 4 KB and, for PDFs, within `ocr_max_pages`. Older binary Office formats (`.doc`, `.xls`, `.ppt`) can't be read at all; they are still found by name.
 - **A file's content isn't searched at all.** It may be in a folder covered by `.stashignore`, over the `max_extract_mb` size limit, or beyond the first ~2 MB of text.
 - **Files under a `.stash-noai` folder don't come up by meaning.** That's the point: they're excluded from embeddings and from Ask but still found by name and exact keywords.
 

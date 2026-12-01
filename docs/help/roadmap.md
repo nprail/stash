@@ -29,7 +29,7 @@ These work, but not as well as they should.
 - **Platforms.** Linux and macOS only. Linux builds need glibc 2.39 or newer (Ubuntu 24.04 or later, or the container image), because the bundled ONNX Runtime requires it.
 - **Search index memory.** Vectors are scanned in memory (about 0.4 GB per million chunks) and loaded at start. There is no approximate index yet.
 - **Search model download.** The model is fetched once from huggingface.co on first start, unless you turn that off. Until it arrives, a smaller built-in fallback finds typos and word fragments but not synonyms.
-- **Text extraction.** Plain text, source code, PDF, DOCX, XLSX and PPTX only, and at most about 2 MB of text per file.
+- **Text extraction.** Plain text, source code, PDF, DOCX, XLSX and PPTX, plus images and scanned PDFs when Tesseract is installed. At most about 2 MB of text per file. OCR does not read handwriting well, and a PDF that mixes real text with scanned pages is read only for its real text.
 - **Upgrades.** The database has no versioned migrations. The schema is created at start-up, so back up before upgrading.
 - **Admin settings.** Values saved in the admin page override the config file for the settings it manages, which can surprise you if you edit the file later.
 - **Tokens.** API tokens are managed by admins in the UI, and administrative API calls (users, tokens, webhooks, settings) need a browser session, not a token.
@@ -44,7 +44,6 @@ These work, but not as well as they should.
 
 ## Not built yet
 
-- **OCR.** Scanned documents and images are searchable by name only. Tesseract support is the likely route.
 - **Image search by meaning.** A CLIP-style model would let "photos of the beach" find pictures.
 - **WebDAV or S3-compatible access.** This would let rclone, Finder and Explorer mount Stash.
 - **Single sign-on (OIDC).** Accounts are local only.

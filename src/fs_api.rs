@@ -439,8 +439,9 @@ pub async fn text_preview(State(app): State<App>, Auth(p): Auth, Query(q): Query
     let real = real_path(&root, &rel, true)?;
     let ext = rel_name(&rel).rsplit('.').next().unwrap_or("").to_lowercase();
     if !extract::can_extract(&ext) { return Err(ApiError::bad("no text preview for this file type")); }
-    let (t, mb) = (std::time::Duration::from_secs(app.cfg.index.extract_timeout_secs), app.cfg.index.max_extract_mb);
-    let segs = blocking(move || extract::extract_sandboxed(&real, &ext, t, 1024).map_err(|e| ApiError::bad(format!("could not extract text: {e}")))).await?;
+    let (mut t, mb) = (std::time::Duration::from_secs(app.cfg.index.extract_timeout_secs), app.cfg.index.max_extract_mb);
+    if extract::ocr_enabled() && (extract::is_image_ext(&ext) || ext == "pdf") { t = t.max(std::time::Duration::from_secs(app.cfg.index.ocr_timeout_secs)); }
+    let segs = blocking(move || extract::extract_sandboxed(&real, &ext, t, 2048).map_err(|e| ApiError::bad(format!("could not extract text: {e}")))).await?;
     let _ = mb;
     let mut total = 0usize;
     let mut out = vec![];

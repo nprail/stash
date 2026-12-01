@@ -3,7 +3,7 @@
 # Build from source instead with deploy/Dockerfile.
 FROM ubuntu:24.04
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates libstdc++6 wget \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr poppler-utils ca-certificates libstdc++6 wget \
  && rm -rf /var/lib/apt/lists/* \
  && useradd -u 1001 -m stash && mkdir -p /data /config && chown stash /config
 COPY --chmod=0755 dist/stash-linux-${TARGETARCH} /usr/local/bin/stash

@@ -27,7 +27,7 @@ Type *"cheapest contractor to fix the top of my house"* and Stash finds the roof
 |  |  |
 |---|---|
 | 🗂️ **Zero migration** | Serve an existing directory in place. Stop Stash and every file is still exactly where you left it. SQLite is only a rebuildable index. |
-| 🔎 **Search that understands** | Filenames (typo-tolerant), full text with snippets, and **semantic search**, fused into one ranked list. Reads PDFs, Word, Excel, PowerPoint, Markdown and code. |
+| 🔎 **Search that understands** | Filenames (typo-tolerant), full text with snippets, and **semantic search**, fused into one ranked list. Reads PDFs, Word, Excel, PowerPoint, Markdown and code, plus text in images and scanned PDFs (OCR). |
 | 🤖 **Optional “Ask”** | Plug in Ollama, any OpenAI-compatible server, or Anthropic and get cited answers drawn only from files *you* can read. Not configured? The tab simply isn't there. |
 | 🔒 **Private by default** | Embeddings run locally. `local_only` mode hard-blocks any call that leaves your network. Drop a `.stash-noai` file in a folder and it is never embedded or sent to a model. |
 | 📦 **One file to deploy** | A single binary with the web app embedded. No database server, no Node, no Python. Linux (x86-64, ARM64) and macOS. |
@@ -89,7 +89,7 @@ cargo build --release
 ./target/release/stash --root /mnt/nas/data --config-dir ~/.stash
 ```
 
-Needs Rust (stable), Node 22 and a C/C++ toolchain. `ffmpeg` (optional) enables video thumbnails.
+Needs Rust (stable), Node 22 and a C/C++ toolchain. `ffmpeg` (optional) enables video thumbnails; `tesseract-ocr` and `poppler-utils` (optional) enable OCR.
 </details>
 
 <details>
@@ -158,7 +158,7 @@ Tools: `search_files`, `ask`, `list_directory`, `read_file`, `get_file_info`, `c
 - **Untrusted files can't take the server down.** PDF and Office extraction runs in a sandboxed worker process with resource limits and a hard timeout; a malicious file can crash the worker, not Stash.
 - **Hardened by default.** Canonical-path root jail on every operation, symlinks followed only inside roots, CSRF protection, strict security headers and CSP, user HTML and SVG served in a sandbox, login rate limiting, hashed tokens, and an audit log of logins, shares, token use and deletes.
 - **Backups.** `stash backup out.db` snapshots users, grants, shares, tokens and webhooks with SQLite's online backup API; `stash restore` brings them back. Your files are already on disk.
-- **Tested end to end.** A 209-check API suite (auth, ACLs, uploads, trash, move detection, search, shares, tokens, MCP, webhooks, TOTP, Ask, path safety) runs on every push.
+- **Tested end to end.** A 213-check API suite (auth, ACLs, uploads, trash, move detection, search, shares, tokens, MCP, webhooks, TOTP, Ask, path safety) runs on every push.
 
 ## Performance
 
@@ -176,7 +176,7 @@ These are laptop numbers: Raspberry Pi 4 benchmarks haven't been run yet. The em
 
 ## Honest limits
 
-- No OCR yet (scanned PDFs are found by filename only) and no image-content search.
+- OCR needs Tesseract installed (the container image has it); there is no search by what a photo shows.
 - No built-in HTTPS. Use a reverse proxy.
 - Vectors are searched by brute force in memory (about 0.4 GB per million chunks), not an ANN index.
 - No WebDAV or S3 endpoint, no OIDC/SSO, no in-browser document editing.
@@ -191,7 +191,7 @@ Full documentation is at **[www.noahprail.com/stash/](https://www.noahprail.com/
 cd web && npm ci && npm run dev          # UI with hot reload (proxies /api to a running server)
 cargo run -- --root ./sample --config-dir ./stash-config
 cargo test
-tests/run_e2e.sh                         # disposable fixtures + server + the 209 API checks (needs python3, ffmpeg)
+tests/run_e2e.sh                         # disposable fixtures + server + the 213 API checks (needs python3, ffmpeg)
 npm ci && npm run docs:dev               # the documentation site, live at http://127.0.0.1:3000
 ```
 

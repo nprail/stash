@@ -51,7 +51,7 @@ They require glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40 or newer). 
 :::
 
 == tab "From source" icon:hammer
-You need Rust (stable), Node.js 22 and a C/C++ toolchain. `ffmpeg` is optional and enables video thumbnails.
+You need Rust (stable), Node.js 22 and a C/C++ toolchain. `ffmpeg` is optional and enables video thumbnails. `tesseract-ocr` and `poppler-utils` are optional and enable searching text in images and scanned PDFs.
 
 ```bash
 git clone https://github.com/nprail/stash.git && cd stash

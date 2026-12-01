@@ -47,7 +47,7 @@ The scan also **detects moves and renames** by matching inode, size and modified
 
 For each new or changed file, a job in the persisted queue runs these steps:
 
-1. **Extract.** Document text is read by a separate, resource-limited worker process (PDF, DOCX, XLSX, PPTX, and plain text and source files). A crash or hang there affects only that file.
+1. **Extract.** Document text is read by a separate, resource-limited worker process (PDF, DOCX, XLSX, PPTX, plain text and source files, and, with Tesseract installed, images and scanned PDFs). A crash or hang there affects only that file.
 2. **Chunk.** Text is split into overlapping windows of about 220 words (roughly 300 tokens) with 40 words of overlap, each remembering its page, line or sheet.
 3. **Keyword index.** Every chunk goes into the SQLite full-text index.
 4. **Embed.** If semantic search is on, each chunk is turned into a 384-number vector by the ONNX model and quantised to 8-bit integers (384 bytes per chunk). Chunks are identified by a hash of their text, so unchanged chunks are reused, not re-embedded.

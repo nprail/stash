@@ -167,6 +167,20 @@ check("external delete picked up", wait(lambda: a.req("GET", f"/api/v1/files/inf
 print("== search, ignore rules, .stash-noai")
 # neural embedding is slower than the hashed fallback: let the initial index drain before asserting on search
 wait(lambda: (lambda st: st[0] == 200 and st[1].get("queue") == 0 and st[1].get("model", {}).get("state") in ("ready", "builtin"))(a.req("GET", "/api/v1/index/status")[:2]), timeout=240, step=1)
+# ── OCR (only when tesseract is installed; the server reports it) ──
+if a.req("GET", "/api/v1/index/status")[1].get("ocr"):
+    wait(lambda: any(h["name"] == "receipt.png" for h in a.req("GET", f"/api/v1/search?{q(q='ocrcanary', mode='content')}")[1]["hits"]), timeout=120, step=1)
+    s, j, _ = a.req("GET", f"/api/v1/search?{q(q='ocrcanary', mode='content')}")
+    by = {h["name"]: h for h in j["hits"]}
+    check("OCR: text in a picture is found by content search", "receipt.png" in by and by["receipt.png"]["loc"] == "Image (OCR)", j["hits"])
+    wait(lambda: any(h["name"] == "scan.pdf" for h in a.req("GET", f"/api/v1/search?{q(q='ocrcanary', mode='content')}")[1]["hits"]), timeout=120, step=1)
+    s, j, _ = a.req("GET", f"/api/v1/search?{q(q='ocrcanary', mode='content')}")
+    by = {h["name"]: h for h in j["hits"]}
+    check("OCR: a scanned PDF (no text layer) is read page by page", "scan.pdf" in by and by["scan.pdf"]["loc"] == "Page 1 (OCR)", j["hits"])
+    check("OCR: plain-colour photos add no junk text", not any(h["name"].endswith(".jpg") for h in j["hits"]))
+    s, j, _ = a.req("GET", f"/api/v1/search?{q(q='Hartley plumbing', mode='content', type='image')}"); check("OCR: results carry the image type filter", any(h["name"] == "receipt.png" for h in j["hits"]), j["hits"])
+else:
+    print("  (tesseract not installed: skipping OCR checks)")
 s, j, _ = a.req("GET", f"/api/v1/search?{q(q='roof quote', mode='content')}"); check("content search finds PDF text w/ snippet + location",
     any(h["name"] == "Hartley-roof-quote.pdf" and h["loc"] == "Page 1" and any(x["h"] for x in h["snippet"]) for h in j["hits"]), [h["name"] for h in j["hits"]])
 s, j, _ = a.req("GET", f"/api/v1/search?{q(q='hartly', mode='names')}"); check("typo-tolerant filename search", j["hits"] and j["hits"][0]["name"].startswith("Hartley"), [h["name"] for h in j["hits"]])

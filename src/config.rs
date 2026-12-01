@@ -44,6 +44,14 @@ pub struct IndexCfg {
     pub model: String,
     /// Fetch the model from huggingface.co on first start if it is not already in <config_dir>/models.
     pub download_model: bool,
+    /// Read text from images and scanned PDFs with Tesseract (used only when `tesseract` is installed).
+    pub ocr: bool,
+    /// Tesseract language codes, e.g. "eng" or "eng+deu". Each needs its Tesseract language pack installed.
+    pub ocr_languages: String,
+    /// Scanned PDFs: read at most this many pages.
+    pub ocr_max_pages: u32,
+    /// Longest time one image or PDF may take to read, in seconds.
+    pub ocr_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -85,6 +93,10 @@ impl Default for IndexCfg {
             watch: true,
             model: "bge-small-en-v1.5".into(),
             download_model: true,
+            ocr: true,
+            ocr_languages: "eng".into(),
+            ocr_max_pages: 20,
+            ocr_timeout_secs: 120,
         }
     }
 }
