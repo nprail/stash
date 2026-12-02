@@ -50,6 +50,7 @@ These work, but not as well as they should.
 - **Office editing in the browser.** Documents are previewed, not edited. WOPI with OnlyOffice or Collabora is the idea.
 - **Built-in HTTPS.** Stash expects a reverse proxy to provide TLS. Automatic certificates could come later.
 - **File versions.** Overwriting a file replaces it. Snapshot hooks for btrfs or ZFS are one option.
+- **iOS background uploads and offline files.** The [iOS app](../integrations/ios.md) browses, searches, previews, uploads while open, shares and manages the trash, but does not sync, cache files for offline use or add passkeys from inside the app yet (it signs in with them through a browser sheet). There is no Android app.
 - **A desktop sync client.** WebDAV plus rclone would cover most of it.
 
 ## Open questions

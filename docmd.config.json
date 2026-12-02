@@ -112,6 +112,10 @@
       "collapsible": false,
       "children": [
         {
+          "title": "iPhone and iPad app",
+          "path": "/integrations/ios/"
+        },
+        {
           "title": "REST API",
           "path": "/integrations/rest-api/"
         },

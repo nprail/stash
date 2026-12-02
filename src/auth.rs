@@ -196,6 +196,51 @@ pub fn revoke_user_tokens(c: &rusqlite::Connection, uid: i64) -> rusqlite::Resul
     Ok(())
 }
 
+// ── "Sign in with browser" for native apps: the web sign-in page (with passkeys and every other factor) hands the app a
+// one-time code, which the app redeems with its PKCE verifier. The app never sees a password or a cookie. ──
+
+struct AppCode { uid: i64, name: String, challenge: String, exp: i64 }
+fn app_codes() -> &'static parking_lot::Mutex<std::collections::HashMap<String, AppCode>> {
+    static M: std::sync::OnceLock<parking_lot::Mutex<std::collections::HashMap<String, AppCode>>> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+#[derive(Deserialize)]
+pub struct AppCodeIn { pub challenge: String }
+
+/// Signed-in browser session -> one-time code bound to the app's PKCE challenge (base64url SHA-256, 43 characters).
+pub async fn app_code(State(app): State<App>, SessionAuth(p, _): SessionAuth, Json(b): Json<AppCodeIn>) -> R<Json<Value>> {
+    if b.challenge.len() != 43 || !b.challenge.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        return Err(ApiError::bad("invalid challenge"));
+    }
+    app.rate_limit(&format!("app-code:{}", p.user_id), 20, 300)?;
+    let code = rand_token(24);
+    let n = now();
+    {
+        let mut m = app_codes().lock();
+        m.retain(|_, c| c.exp > n);
+        if m.len() > 5000 { return Err(ApiError::too_many("too many sign-ins in progress")); }
+        m.insert(code.clone(), AppCode { uid: p.user_id, name: p.name.clone(), challenge: b.challenge, exp: n + 60 });
+    }
+    app.audit(&p.name, "app.code", &p.name, &p.ip, "browser sign-in for an app");
+    Ok(Json(json!({"code": code})))
+}
+
+#[derive(Deserialize)]
+pub struct AppTokenIn { pub code: String, pub code_verifier: String }
+
+pub async fn app_token(State(app): State<App>, headers: HeaderMap, ip: ClientIp, Json(b): Json<AppTokenIn>) -> R<Response> {
+    app.rate_limit(&format!("app-token:{}", ip.0), 30, 300)?;
+    let c = app_codes().lock().remove(&b.code).filter(|c| c.exp > now()).ok_or_else(|| ApiError::unauthorized("that sign-in link expired, try again"))?;
+    use base64::Engine;
+    let want = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(<sha2::Sha256 as sha2::Digest>::digest(b.code_verifier.as_bytes()));
+    if want != c.challenge { return Err(ApiError::unauthorized("sign-in could not be verified")); }
+    let uid = c.uid;
+    let disabled: bool = app.rd(move |db| Ok(db.query_row("SELECT disabled FROM users WHERE id=?", [uid], |r| r.get::<_, i64>(0)).unwrap_or(1) != 0)).await?;
+    if disabled { return Err(ApiError::unauthorized("account disabled")); }
+    finish_login(&app, &headers, &ip.0, c.uid, &c.name, true, "app via browser")
+}
+
 #[derive(Deserialize)]
 pub struct RefreshIn { pub refresh_token: String }
 

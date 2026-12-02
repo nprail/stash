@@ -473,6 +473,21 @@ a.req("PATCH", f"/api/v1/users/{dora_id}", {"disabled": True})
 s, _, _ = Client(token=tp["access_token"]).req("GET", "/api/v1/auth/me"); check("disabling a user kills their access tokens", s == 401, s)
 s, _, _ = Client().req("POST", "/api/v1/auth/refresh", {"refresh_token": tp["refresh_token"]}); check("...and their refresh tokens", s == 401, s)
 
+print("== native app sign-in via the browser (PKCE)")
+def pkce():
+    v = b64u(os.urandom(32)); return v, b64u(hashlib.sha256(v.encode()).digest())
+ver, chal = pkce()
+s, _, _ = Client().req("POST", "/api/v1/auth/app-code", {"challenge": chal}); check("minting a code needs a signed-in browser session", s in (401, 403), s)
+s, _, _ = a.req("POST", "/api/v1/auth/app-code", {"challenge": "short"}); check("a malformed challenge is refused", s == 400, s)
+s, j, _ = a.req("POST", "/api/v1/auth/app-code", {"challenge": chal}); code = j.get("code"); check("a signed-in session gets a one-time code", s == 200 and code, (s, j))
+s, j, _ = Client().req("POST", "/api/v1/auth/app-token", {"code": code, "code_verifier": b64u(os.urandom(32))}); check("the wrong verifier is refused", s == 401, (s, j))
+s, j, _ = Client().req("POST", "/api/v1/auth/app-token", {"code": code, "code_verifier": ver}); check("...and that attempt burned the code", s == 401, (s, j))
+s, j, _ = a.req("POST", "/api/v1/auth/app-code", {"challenge": chal}); code = j["code"]
+s, tp, _ = Client().req("POST", "/api/v1/auth/app-token", {"code": code, "code_verifier": ver}); check("the right verifier redeems it for tokens", s == 200 and tp["access_token"] and tp["refresh_token"], (s, tp))
+s, j, _ = Client(token=tp["access_token"]).req("GET", "/api/v1/auth/me"); check("...which sign in as the account", s == 200 and j["user"]["name"] == ADMIN)
+s, j, _ = Client().req("POST", "/api/v1/auth/app-token", {"code": code, "code_verifier": ver}); check("a code works once", s == 401, (s, j))
+s, _, _ = Client(token=tp["access_token"]).req("POST", "/api/v1/auth/app-code", {"challenge": chal}); check("a token cannot mint further codes", s == 403, s)
+
 print("== reverse proxy: client address")
 if os.environ.get("STASH_E2E_TRUSTED_PROXY"):
     s, j, _ = Client().req("POST", "/api/v1/auth/login", {"name": "nobody-proxy", "password": "wrongwrong"}, headers={"X-Forwarded-For": "198.51.100.23"})

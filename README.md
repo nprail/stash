@@ -108,7 +108,7 @@ A unit file is in [`deploy/stash.service`](deploy/stash.service) and a fully com
 
 **Users and permissions.** Local accounts (argon2id) with optional TOTP 2FA and passkeys (as a second factor or the only one), refresh tokens for apps, `admin` and `user` roles, and per-folder grants of `none`, `read` or `write` that inherit down the tree. They work with files created outside Stash, because permissions are evaluated by path.
 
-**Works on your phone.** Responsive layout, comfortable touch targets, installable as a PWA, light, dark or system theme.
+**Works on your phone.** Responsive layout, comfortable touch targets, installable as a PWA, light, dark or system theme. A native **[iOS app](apps/ios/README.md)** for iPhone and iPad (SwiftUI, build it with Xcode) browses, searches, opens PDFs, text, CSV, Markdown and media, uploads, shares, and signs in with passkeys.
 
 <div align="center">
 <img src="docs/screenshots/mobile.png" alt="Mobile layout" width="240">
@@ -158,7 +158,7 @@ Tools: `search_files`, `ask`, `list_directory`, `read_file`, `get_file_info`, `c
 - **Untrusted files can't take the server down.** PDF and Office extraction runs in a sandboxed worker process with resource limits and a hard timeout; a malicious file can crash the worker, not Stash.
 - **Hardened by default.** Canonical-path root jail on every operation, symlinks followed only inside roots, CSRF protection, strict security headers and CSP, user HTML and SVG served in a sandbox, login rate limiting, hashed tokens, and an audit log of logins, shares, token use and deletes.
 - **Backups.** `stash backup out.db` snapshots users, grants, shares, tokens and webhooks with SQLite's online backup API; `stash restore` brings them back. Your files are already on disk.
-- **Tested end to end.** A 270-check API suite (auth, ACLs, uploads, trash, move detection, search, shares, tokens, MCP, webhooks, TOTP, passkeys, refresh tokens, Ask, path safety) runs on every push.
+- **Tested end to end.** A 279-check API suite (auth, ACLs, uploads, trash, move detection, search, shares, tokens, MCP, webhooks, TOTP, passkeys, refresh tokens, Ask, path safety) runs on every push.
 
 ## Performance
 
@@ -191,7 +191,7 @@ Full documentation is at **[www.noahprail.com/stash/](https://www.noahprail.com/
 cd web && npm ci && npm run dev          # UI with hot reload (proxies /api to a running server)
 cargo run -- --root ./sample --config-dir ./stash-config
 cargo test
-tests/run_e2e.sh                         # disposable fixtures + server + the 270 API checks (needs python3, ffmpeg; python3-cryptography for the passkey checks)
+tests/run_e2e.sh                         # disposable fixtures + server + the 279 API checks (needs python3, ffmpeg; python3-cryptography for the passkey checks)
 npm ci && npm run docs:dev               # the documentation site, live at http://127.0.0.1:3000
 ```
 

@@ -57,3 +57,13 @@ jobs:
         run: |
           export STASH_MODEL_CACHE="$HOME/stash-model-cache"
           tests/run_e2e.sh target/release/stash
+
+  ios:
+    name: iOS app builds
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build for the simulator
+        working-directory: apps/ios
+        run: |
+          xcodebuild -project Stash.xcodeproj -scheme Stash -destination 'generic/platform=iOS Simulator' -configuration Debug CODE_SIGNING_ALLOWED=NO build

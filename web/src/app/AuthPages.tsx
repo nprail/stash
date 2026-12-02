@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Button, ErrorNote, Field, Input, Spinner } from '@/components/ui'
 import { api, ApiError } from '@/lib/api'
+import { useMe } from '@/lib/hooks'
 import { passkeysSupported, passkeysUsable, signInWithPasskey } from '@/lib/passkeys'
 import { queryClient } from '@/lib/queryClient'
 
@@ -75,6 +76,40 @@ export function LoginPage() {
         )}
         {!second && passkeysSupported() && !canPasskey && <p className="text-center text-xs text-muted">Passkeys need an https:// address.</p>}
       </form>
+    </Shell>
+  )
+}
+
+/// Opened by the iOS app in a secure browser sheet. After signing in here (passkey, password, any second factor),
+/// one tap hands the app a one-time code via the `stash://` link; the app redeems it with its PKCE verifier.
+export function AppSignInPage() {
+  const loc = useLocation()
+  const me = useMe()
+  const challenge = new URLSearchParams(loc.search).get('challenge') ?? ''
+  const [err, setErr] = useState<unknown>(null)
+  const [busy, setBusy] = useState(false)
+  const [done, setDone] = useState(false)
+  if (me.isLoading) return <div className="flex h-full items-center justify-center"><Spinner /></div>
+  if (me.isError) return <Navigate to="/login" state={{ from: loc.pathname + loc.search }} replace />
+  const valid = /^[A-Za-z0-9_-]{43}$/.test(challenge)
+  const go = async () => {
+    setBusy(true); setErr(null)
+    try {
+      const r = await api.post<{ code: string }>('/auth/app-code', { challenge })
+      setDone(true)
+      location.href = `stash://auth?code=${encodeURIComponent(r.code)}`
+    } catch (x) { setErr(x) } finally { setBusy(false) }
+  }
+  return (
+    <Shell title="Sign in to the Stash app" subtitle={valid ? `Signed in as ${me.data!.user.name}` : 'This link is not valid.'}>
+      {valid ? (
+        <div className="flex flex-col gap-4">
+          <p className="text-sm text-muted">The Stash app on your device is asking to use your account. Only continue if you just opened it yourself.</p>
+          <ErrorNote error={err} />
+          <Button variant="primary" size="lg" loading={busy} onClick={go}>{done ? 'Return to the app' : 'Continue to the app'}</Button>
+          <Button variant="ghost" onClick={async () => { await api.post('/auth/logout').catch(() => undefined); queryClient.clear(); location.reload() }}>Use a different account</Button>
+        </div>
+      ) : <p className="text-sm text-muted">Open this page from the Stash app.</p>}
     </Shell>
   )
 }

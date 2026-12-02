@@ -11,7 +11,7 @@ import { BrowserPage } from '@/features/browser/BrowserPage'
 import { RecentPage, SharedLinksPage, TrashPage } from '@/features/browser/OtherPages'
 import { SearchPage } from '@/features/search/SearchPage'
 import { PublicSharePage } from '@/features/shares/PublicSharePage'
-import { LoginPage, SetupPage } from './AuthPages'
+import { AppSignInPage, LoginPage, SetupPage } from './AuthPages'
 import { Layout } from './Layout'
 
 function RequireAuth() {
@@ -38,6 +38,7 @@ export function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/setup" element={<SetupPage />} />
+        <Route path="/app-signin" element={<AppSignInPage />} />
         <Route path="/s/:token" element={<PublicSharePage />} />
         <Route element={<RequireAuth />}>
           <Route path="/" element={<Home />} />

@@ -10,3 +10,8 @@ stash-config/
 /node_modules
 /site
 /.docmd
+
+# iOS / Xcode user state
+xcuserdata/
+*.xcuserstate
+/apps/*/build/

@@ -58,6 +58,8 @@ pub fn router(app: App) -> Router {
         .route("/auth/totp/disable", post(auth::totp_disable))
         .route("/auth/refresh", post(auth::refresh))
         .route("/auth/revoke", post(auth::revoke))
+        .route("/auth/app-code", post(auth::app_code))
+        .route("/auth/app-token", post(auth::app_token))
         .route("/auth/passkeys", get(passkeys::list))
         .route("/auth/passkeys/register/begin", post(passkeys::register_begin))
         .route("/auth/passkeys/register/finish", post(passkeys::register_finish))
@@ -159,6 +161,8 @@ const ROUTES: &[RouteDoc] = &[
     ("post", "/auth/totp/enable", "auth", "Enable TOTP with a valid code", "", "CodeBody", "Ok"),
     ("post", "/auth/totp/disable", "auth", "Disable TOTP (requires password)", "", "CodeBody", "Ok"),
     ("post", "/auth/refresh", "auth", "Exchange a refresh token for a new access + refresh token (the old refresh token stops working)", "", "RefreshRequest", "TokenPair"),
+    ("post", "/auth/app-code", "auth", "Native apps: turn the signed-in browser session into a one-time code bound to a PKCE challenge", "", "AppCodeRequest", ""),
+    ("post", "/auth/app-token", "auth", "Native apps: redeem the one-time code with the PKCE verifier for an access + refresh token pair", "", "AppTokenRequest", "TokenPair"),
     ("post", "/auth/revoke", "auth", "End a token sign-in (revokes the refresh token and its access tokens)", "", "RefreshRequest", "Ok"),
     ("get", "/auth/passkeys", "auth", "List your passkeys", "", "", ""),
     ("post", "/auth/passkeys/register/begin", "auth", "Start adding a passkey (asks for your password); returns WebAuthn creation options", "", "PasswordBody", ""),
@@ -239,6 +243,8 @@ fn schemas() -> Value {
         "ListResponse": obj(json!({"path": s("string"), "name": s("string"), "access": {"$ref": "#/components/schemas/Level"}, "read_only": s("boolean"),
             "items": arr("Entry"), "next_cursor": {"type": ["string", "null"]}, "total": s("integer")}), &["path", "items"]),
         "Credentials": obj(json!({"name": s("string"), "password": s("string"), "totp": s("string"), "tokens": s("boolean")}), &["name", "password"]),
+        "AppCodeRequest": obj(json!({"challenge": s("string")}), &["challenge"]),
+        "AppTokenRequest": obj(json!({"code": s("string"), "code_verifier": s("string")}), &["code", "code_verifier"]),
         "RefreshRequest": obj(json!({"refresh_token": s("string")}), &["refresh_token"]),
         "PasswordBody": obj(json!({"password": s("string")}), &["password"]),
         "TokenPair": obj(json!({"access_token": s("string"), "token_type": s("string"), "expires_in": s("integer"), "refresh_token": s("string"), "refresh_expires_in": s("integer")}), &["access_token", "refresh_token"]),
@@ -306,7 +312,7 @@ pub fn openapi_doc() -> Value {
         if !req.is_empty() { op["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": {"$ref": format!("#/components/schemas/{req}")}}}}); }
         let ok = if resp.is_empty() { json!({"description": "OK"}) } else { json!({"description": "OK", "content": {"application/json": {"schema": {"$ref": format!("#/components/schemas/{resp}")}}}}) };
         op["responses"] = json!({"200": ok, "default": {"description": "Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}});
-        if !path.starts_with("/public") && !path.starts_with("/auth/status") && !path.starts_with("/auth/login") && !path.starts_with("/auth/setup") && !path.starts_with("/auth/refresh") && !path.starts_with("/auth/revoke") && !path.starts_with("/auth/passkeys/login") {
+        if !path.starts_with("/public") && !path.starts_with("/auth/status") && !path.starts_with("/auth/login") && !path.starts_with("/auth/setup") && !path.starts_with("/auth/refresh") && !path.starts_with("/auth/revoke") && !path.starts_with("/auth/app-token") && !path.starts_with("/auth/passkeys/login") {
             op["security"] = json!([{"bearer": []}, {"cookie": []}]);
         }
         let entry = paths.entry(path.to_string()).or_insert_with(|| json!({}));
