@@ -38,6 +38,7 @@ struct FileViewer: View {
     }
     @State private var phase: Phase = .loading
     @State private var local: URL?
+    @State private var editing = false
 
     var body: some View {
         NavigationStack {
@@ -57,10 +58,12 @@ struct FileViewer: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                if entry.isEditable && entry.canWrite { ToolbarItem(placement: .primaryAction) { Button("Edit") { editing = true }.bold() } }
                 if let local { ToolbarItem(placement: .primaryAction) { ShareLink(item: local) } }
             }
         }
         .task { await load() }
+        .fullScreenCover(isPresented: $editing) { DocumentEditor(entry: entry, onSaved: { Task { await load() } }) }
     }
 
     @ViewBuilder private func content(_ l: Loaded) -> some View {

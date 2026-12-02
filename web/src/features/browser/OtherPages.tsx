@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, ExternalLink, Link2, RotateCcw, Trash2 } from 'lucide-react'
+import { Clock, ExternalLink, Link2, RotateCcw, Trash2, Users } from 'lucide-react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ConfirmDialog } from '@/components/dialog'
@@ -9,7 +9,7 @@ import { api, urls } from '@/lib/api'
 import { filesUrl, parentPath } from '@/lib/files'
 import { ago, bytes, date, plural } from '@/lib/format'
 import { toast } from '@/lib/store'
-import type { Entry, Share, TrashItem } from '@/lib/types'
+import type { Entry, Share, TrashItem, UserShare } from '@/lib/types'
 import { ShareDialog } from '@/features/shares/ShareDialog'
 import { useFileOps } from './ops'
 
@@ -44,6 +44,41 @@ export function RecentPage() {
           </ul>
         )}
       </div>
+    </PageShell>
+  )
+}
+
+export function SharedWithMePage() {
+  const nav = useNavigate()
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['user-shares'], queryFn: () => api.get<{ with_me: UserShare[]; by_me: UserShare[] }>('/shares/users') })
+  const refresh = () => { void qc.invalidateQueries({ queryKey: ['user-shares'] }) }
+  const open = (s: UserShare) => nav(s.is_dir ? filesUrl(s.path) : `${filesUrl(parentPath(s.path))}?preview=${encodeURIComponent(s.path)}`)
+  const row = (s: UserShare, who: string, action: React.ReactNode) => (
+    <li key={s.id} className="flex items-center gap-3 border-b border-line/60 px-4 py-2.5 last:border-b-0">
+      <button onClick={() => open(s)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+        {s.is_dir ? <FolderGlyph size={24} /> : <ExtBadge e={{ ...s, is_dir: false } as unknown as Entry} />}
+        <span className="min-w-0"><span className="block truncate text-sm font-medium">{s.name}</span><span className="block truncate text-xs text-muted">{who} · {s.is_dir ? 'Folder' : bytes(s.size)} · {ago(s.created_at)}</span></span>
+      </button>
+      <Badge tone={s.effective === 'write' ? 'primary' : 'neutral'}>{s.effective === 'write' ? 'Can edit' : 'Can view'}</Badge>
+      {action}
+    </li>
+  )
+  const withMe = q.data?.with_me ?? []
+  const byMe = q.data?.by_me ?? []
+  return (
+    <PageShell title="Shared with me">
+      <div className="overflow-hidden rounded-xl border border-line bg-surface">
+        {q.isLoading ? <div className="flex justify-center py-16"><Spinner /></div> : withMe.length === 0 ? <Empty icon={<Users className="h-6 w-6" />} title="Nothing shared with you yet">When someone on this server shares a file or folder with you, it shows up here.</Empty> : (
+          <ul>{withMe.map((s) => row(s, `from ${s.owner.name}`, <Button size="sm" variant="ghost" onClick={async () => { await api.del(`/shares/users/${s.id}`); toast('Left the share'); refresh() }}>Leave</Button>))}</ul>
+        )}
+      </div>
+      {byMe.length > 0 && (<>
+        <h2 className="mt-4 text-sm font-semibold">Shared by you</h2>
+        <div className="overflow-hidden rounded-xl border border-line bg-surface">
+          <ul>{byMe.map((s) => row(s, `with ${s.user.name}`, <Button size="sm" variant="ghost" onClick={async () => { await api.del(`/shares/users/${s.id}`); toast('Stopped sharing'); refresh() }}>Stop</Button>))}</ul>
+        </div>
+      </>)}
     </PageShell>
   )
 }

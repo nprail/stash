@@ -55,6 +55,30 @@ curl -s $STASH/api/v1/auth/login -H 'Content-Type: application/json' \
 Reading and writing files, searching, asking, creating shares and viewing status all work with a token. Changing users, grants, tokens, passkeys, passwords, webhooks and settings, and pausing or re-indexing, require a signed-in browser session and return `403 session required` for tokens.
 :::
 
+## Sharing with people
+
+```bash
+s $STASH/api/v1/directory/users                         # who you can share with
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"path":"/Drive/Plans","user":"pete","level":"write"}' $STASH/api/v1/shares/users
+s $STASH/api/v1/shares/users                            # {"with_me": […], "by_me": […]}
+```
+
+`level` is `read` or `write`. `PATCH /shares/users/{id}` changes it and `DELETE /shares/users/{id}` stops sharing (the owner), or leaves (the recipient). You can only share what you have yourself, not something shared with you. A share counts as an access grant on that path everywhere (`with_me` shows `effective`, which can be lower than `level` if the sharer's own access shrank). See [Sharing](../guides/sharing.md#share-with-people-on-this-server).
+
+## Documents
+
+Edit `.txt`, `.md` and `.docx` files as HTML:
+
+```bash
+s "$STASH/api/v1/docs/open?path=/Drive/notes.docx"
+# → {"format":"docx","html":"<h1>…</h1><p>…</p>","etag":"…","writable":true,"lossy":false,"warnings":[]}
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"html":"<p>New text</p>","etag":"<etag from open>"}' "$STASH/api/v1/docs/save?path=/Drive/notes.docx"
+```
+
+The HTML is a small, safe subset (paragraphs, `h1`–`h6`, bold, italic, underline, strikethrough, code, links, lists, quotes, code blocks, tables, rules); anything else is dropped. `open` warns in `warnings` when a Word file contains things the editor can't keep. `save` needs the `etag` from `open`, and answers `409 conflict` if the file changed since; send `"force": true` to overwrite or `"copy": true` to save a copy beside it. `POST /docs/new` with `{"path": "…/name.docx"}` creates a blank document (`.txt`, `.md` or `.docx`). See [Editing documents](../guides/editor.md).
+
 ## Paths
 
 Paths are **virtual**: `/<Drive>/<folder>/<file>`, where `<Drive>` is a drive name from `GET /api/v1/drives`. Percent-encode them in query strings. `/` lists the drives.

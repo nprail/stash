@@ -2,13 +2,15 @@ import * as Ctx from '@radix-ui/react-context-menu'
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import clsx from 'clsx'
-import { ArrowDown, ArrowUp, Copy, Download, Eye, FolderInput, FolderPlus, LayoutGrid, Link2, List, Lock, MoreVertical, Pencil, Trash2, UploadCloud, X, FolderOpen } from 'lucide-react'
+import { ArrowDown, ArrowUp, Copy, Download, Eye, FolderInput, FilePen, FilePlus2, FolderPlus, LayoutGrid, Link2, List, Lock, MoreVertical, Pencil, Trash2, UploadCloud, X, FolderOpen } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { PromptDialog } from '@/components/dialog'
 import { ExtBadge, FolderGlyph, Thumb } from '@/components/FileIcon'
 import { Badge, Button, Empty, ErrorNote, Select, Spinner } from '@/components/ui'
+import { docFormat, editUrl } from '@/lib/docs'
 import { filesUrl, joinPath, previewable } from '@/lib/files'
+import { api } from '@/lib/api'
 import { bytes, date } from '@/lib/format'
 import { useFolder, useMedia } from '@/lib/hooks'
 import { useShell, useUi } from '@/lib/store'
@@ -22,7 +24,7 @@ import { download, useFileOps } from './ops'
 
 type Act = {
   open: (e: Entry) => void; preview: (e: Entry) => void; download: (es: Entry[]) => void; share: (e: Entry) => void
-  rename: (e: Entry) => void; move: (es: Entry[]) => void; copy: (es: Entry[]) => void; del: (es: Entry[]) => void
+  edit: (e: Entry) => void; rename: (e: Entry) => void; move: (es: Entry[]) => void; copy: (es: Entry[]) => void; del: (es: Entry[]) => void
 }
 
 const FILTERS = [['all', 'All items'], ['folder', 'Folders'], ['image', 'Images'], ['document', 'Documents'], ['pdf', 'PDFs'], ['spreadsheet', 'Spreadsheets'], ['video', 'Video'], ['audio', 'Audio'], ['archive', 'Archives']]
@@ -35,6 +37,7 @@ function ActionItems({ Item, Sep, es, writable, act }: { Item: typeof Ctx.Item; 
   )
   return (<>
     {one && row(one.is_dir ? 'Open' : 'Open preview', one.is_dir ? FolderOpen : Eye, () => act.open(one), { disabled: !one.is_dir && !previewable(one) })}
+    {one && docFormat(one) && row('Edit', FilePen, () => act.edit(one), { disabled: !writable })}
     {row('Download', Download, () => act.download(es))}
     {one && row('Share…', Link2, () => act.share(one))}
     <Sep className="my-1 h-px bg-line" />
@@ -71,7 +74,7 @@ export function BrowserPage() {
   const [cursor, setCursor] = useState(0)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [fileDrag, setFileDrag] = useState(false)
-  const [dlg, setDlg] = useState<{ type: 'mkdir' } | { type: 'rename'; e: Entry } | { type: 'move' | 'copy'; es: Entry[] } | { type: 'share'; e: Entry } | null>(null)
+  const [dlg, setDlg] = useState<{ type: 'mkdir' } | { type: 'newdoc'; ext: 'docx' | 'md' | 'txt' } | { type: 'rename'; e: Entry } | { type: 'move' | 'copy'; es: Entry[] } | { type: 'share'; e: Entry } | null>(null)
   useEffect(() => { setSel(new Set()); setAnchor(null); setCursor(0) }, [path, q, kind])
 
   const byPath = useMemo(() => new Map(items.map((i) => [i.path, i])), [items])
@@ -83,7 +86,7 @@ export function BrowserPage() {
 
   const act: Act = {
     open: openEntry, preview: openEntry, download: (es) => download(es),
-    share: (e) => setDlg({ type: 'share', e }), rename: (e) => setDlg({ type: 'rename', e }),
+    share: (e) => setDlg({ type: 'share', e }), edit: (e) => nav(editUrl(e.path)), rename: (e) => setDlg({ type: 'rename', e }),
     move: (es) => setDlg({ type: 'move', es }), copy: (es) => setDlg({ type: 'copy', es }),
     del: (es) => { void ops.trash(es.map((e) => e.path)).catch((e) => alert(e.message)); setSel(new Set()) },
   }
@@ -247,6 +250,18 @@ export function BrowserPage() {
               <option value="name:asc">Name A–Z</option><option value="name:desc">Name Z–A</option><option value="mtime:desc">Newest first</option><option value="mtime:asc">Oldest first</option><option value="size:desc">Largest first</option><option value="size:asc">Smallest first</option>
             </Select>
             {writable && <Button icon={<FolderPlus className="h-4 w-4" />} onClick={() => setDlg({ type: 'mkdir' })}>New folder</Button>}
+            {writable && (
+              <Dropdown.Root>
+                <Dropdown.Trigger asChild><Button icon={<FilePlus2 className="h-4 w-4" />}>New document</Button></Dropdown.Trigger>
+                <Dropdown.Portal>
+                  <Dropdown.Content align="end" sideOffset={6} className="z-50 min-w-56 animate-in rounded-xl border border-line bg-surface p-1 shadow-pop">
+                    {([['docx', 'Word document', '.docx'], ['md', 'Markdown', '.md'], ['txt', 'Plain text', '.txt']] as const).map(([ext, label, e]) => (
+                      <Dropdown.Item key={ext} onSelect={() => setTimeout(() => setDlg({ type: 'newdoc', ext }), 40)} className="flex cursor-pointer select-none items-center justify-between gap-6 rounded-lg px-3 py-2 text-sm outline-none data-[highlighted]:bg-surface-2"><span>{label}</span><span className="text-xs text-muted">{e}</span></Dropdown.Item>
+                    ))}
+                  </Dropdown.Content>
+                </Dropdown.Portal>
+              </Dropdown.Root>
+            )}
             <div role="group" aria-label="View" className="flex overflow-hidden rounded-lg border border-line-strong bg-surface">
               <button aria-label="List view" aria-pressed={view === 'list'} onClick={() => setView('list')} className={clsx('flex h-[34px] w-10 items-center justify-center', view === 'list' ? 'bg-primary-soft text-primary-ink' : 'text-muted')}><List className="h-[18px] w-[18px]" /></button>
               <button aria-label="Grid view" aria-pressed={view === 'grid'} onClick={() => setView('grid')} className={clsx('flex h-[34px] w-10 items-center justify-center', view === 'grid' ? 'bg-primary-soft text-primary-ink' : 'text-muted')}><LayoutGrid className="h-[18px] w-[18px]" /></button>
@@ -321,12 +336,14 @@ export function BrowserPage() {
         </div>
       )}
 
+      <PromptDialog key={dlg?.type === 'newdoc' ? dlg.ext : 'nd'} open={dlg?.type === 'newdoc'} onOpenChange={(b) => !b && setDlg(null)} title="New document" label="Name" initial={dlg?.type === 'newdoc' ? `Untitled.${dlg.ext}` : ''} submit="Create" select
+        onSubmit={async (v) => { const ext = (dlg as { ext: string }).ext; const name = /\.(docx|md|markdown|txt|text)$/i.test(v) ? v : `${v}.${ext}`; const r = await api.post<{ path: string }>('/docs/new', { path: joinPath(path, name) }); ops.refresh(); nav(editUrl(r.path)) }} />
       <PromptDialog open={dlg?.type === 'mkdir'} onOpenChange={(b) => !b && setDlg(null)} title="New folder" label="Folder name" initial="Untitled folder" submit="Create" select onSubmit={(v) => ops.mkdir(joinPath(path, v))} />
       <PromptDialog key={dlg?.type === 'rename' ? dlg.e.path : 'r'} open={dlg?.type === 'rename'} onOpenChange={(b) => !b && setDlg(null)} title="Rename" label="Name" initial={dlg?.type === 'rename' ? dlg.e.name : ''} select onSubmit={(v) => ops.rename((dlg as { e: Entry }).e.path, v)} />
       <FolderPicker open={dlg?.type === 'move' || dlg?.type === 'copy'} onOpenChange={(b) => !b && setDlg(null)} title={dlg?.type === 'copy' ? 'Copy to…' : 'Move to…'} confirm={dlg?.type === 'copy' ? 'Copy here' : 'Move here'} startAt={path}
         exclude={dlg?.type === 'move' ? (dlg.es.filter((e) => e.is_dir).map((e) => e.path)) : []} onPick={async (dest) => { const es = (dlg as { es: Entry[] }).es; if (dlg?.type === 'copy') await ops.copy(es.map((e) => e.path), dest); else await ops.move(es.map((e) => e.path), dest); setSel(new Set()) }} />
       <ShareDialog path={dlg?.type === 'share' ? dlg.e.path : null} isDir={dlg?.type === 'share' ? dlg.e.is_dir : false} onClose={() => setDlg(null)} />
-      <PreviewDialog path={previewPath} siblings={items} onClose={() => setParam('preview', null)} onNavigate={(p) => setParam('preview', p)}
+      <PreviewDialog path={previewPath} siblings={items} onEdit={(e) => nav(editUrl(e.path))} onClose={() => setParam('preview', null)} onNavigate={(p) => setParam('preview', p)}
         onShare={(e) => { setParam('preview', null); setDlg({ type: 'share', e }) }} onReveal={(e) => { setParam('preview', null); const el = document.querySelector(`[data-path="${CSS.escape(e.path)}"]`); el?.scrollIntoView({ block: 'center' }); setSel(new Set([e.path])) }} />
     </div>
   )

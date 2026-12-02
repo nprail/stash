@@ -7,7 +7,7 @@ import { baseName, parentPath } from '@/lib/files'
 import { ago, dateTime, plural } from '@/lib/format'
 import { useMe } from '@/lib/hooks'
 import { toast } from '@/lib/store'
-import type { Share, UserRow } from '@/lib/types'
+import type { Share, UserRow, UserShare } from '@/lib/types'
 
 const EXPIRY = [['1', 'In 1 day'], ['7', 'In 7 days'], ['30', 'In 30 days'], ['0', 'Never']] as const
 
@@ -19,6 +19,11 @@ export function ShareDialog({ path, isDir, onClose }: { path: string | null; isD
   const q = useQuery({ queryKey: ['shares', path], enabled: open, queryFn: () => api.get<{ items: Share[] }>('/shares', { path: path! }) })
   const users = useQuery({ queryKey: ['users'], enabled: open && admin, queryFn: () => api.get<{ users: UserRow[] }>('/users') })
   const share = q.data?.items[0]
+  const dir = useQuery({ queryKey: ['directory'], enabled: open, queryFn: () => api.get<{ users: { id: number; name: string }[] }>('/directory/users') })
+  const us = useQuery({ queryKey: ['user-shares'], enabled: open, queryFn: () => api.get<{ by_me: UserShare[]; with_me: UserShare[] }>('/shares/users') })
+  const mine = (us.data?.by_me ?? []).filter((s) => s.path === path)
+  const [who, setWho] = useState('')
+  const [lvl, setLvl] = useState<'read' | 'write'>('read')
   const [mode, setMode] = useState('view')
   const [exp, setExp] = useState('7')
   const [pw, setPw] = useState('')
@@ -35,7 +40,7 @@ export function ShareDialog({ path, isDir, onClose }: { path: string | null; isD
     else { const d = Math.round((share.expires_at - Date.now() / 1000) / 86400); setExp(d <= 1 ? '1' : d <= 7 ? '7' : '30') }
   }, [share?.id, share?.mode, share?.expires_at, share?.max_downloads])
 
-  const refresh = () => { void qc.invalidateQueries({ queryKey: ['shares'] }) }
+  const refresh = () => { void qc.invalidateQueries({ queryKey: ['shares'] }); void qc.invalidateQueries({ queryKey: ['user-shares'] }) }
   const run = async (fn: () => Promise<unknown>) => { setBusy(true); setErr(null); try { await fn(); refresh() } catch (e) { setErr(e) } finally { setBusy(false) } }
   const patch = (body: Record<string, unknown>) => share && run(() => api.patch(`/shares/${share.id}`, body))
 
@@ -56,6 +61,28 @@ export function ShareDialog({ path, isDir, onClose }: { path: string | null; isD
       </>}>
       {q.isLoading ? <div className="flex justify-center py-10"><Spinner /></div> : (
         <div className="flex flex-col gap-6 py-1">
+          <section className="flex flex-col gap-3 rounded-xl border border-line p-4">
+            <div><div className="text-sm font-semibold">Share with people on this server</div><div className="text-xs text-muted">They sign in with their own account and find it under “Shared with me”.</div></div>
+            <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (who) void run(async () => { await api.post('/shares/users', { path, user_id: Number(who), level: lvl }); setWho(''); toast('Shared', 'ok') }) }}>
+              <Select aria-label="Person" value={who} onChange={(e) => setWho(e.target.value)} className="h-9 min-w-0 flex-1 text-[13px]">
+                <option value="">Choose a person…</option>
+                {(dir.data?.users ?? []).filter((u) => !mine.some((m) => m.user.id === u.id)).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </Select>
+              <Select aria-label="Access level" value={lvl} onChange={(e) => setLvl(e.target.value as 'read' | 'write')} className="h-9 w-auto text-[13px]"><option value="read">Can view</option><option value="write">Can edit</option></Select>
+              <Button type="submit" variant="primary" disabled={!who} loading={busy}>Share</Button>
+            </form>
+            {mine.length > 0 && (
+              <ul className="flex flex-col gap-1.5">
+                {mine.map((m) => (
+                  <li key={m.id} className="flex items-center gap-3 text-sm">
+                    <Avatar n={m.user.name} /><span className="flex-1 truncate font-medium">{m.user.name}</span>
+                    <Select aria-label={`Access for ${m.user.name}`} value={m.level} onChange={(e) => void run(() => api.patch(`/shares/users/${m.id}`, { level: e.target.value }))} className="h-8 w-auto text-[13px]"><option value="read">Can view</option><option value="write">Can edit</option></Select>
+                    <button aria-label={`Stop sharing with ${m.user.name}`} className="rounded-lg px-2 py-1 text-xs font-medium text-danger hover:bg-surface-2" onClick={() => void run(async () => { await api.del(`/shares/users/${m.id}`); toast('Stopped sharing') })}>Remove</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
           <section>
             <h3 className="mb-2 text-[13px] font-semibold">People with access</h3>
             <ul className="flex flex-col gap-1.5">

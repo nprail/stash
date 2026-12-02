@@ -122,6 +122,12 @@ CREATE TABLE IF NOT EXISTS grants(
   id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   root_id INTEGER NOT NULL, root_name TEXT NOT NULL, path_prefix TEXT NOT NULL, level TEXT NOT NULL,
   UNIQUE(user_id, root_name, path_prefix));
+CREATE TABLE IF NOT EXISTS user_shares(
+  id INTEGER PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  grantee_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  root_name TEXT NOT NULL, path TEXT NOT NULL, level TEXT NOT NULL, created_at INTEGER NOT NULL,
+  UNIQUE(grantee_id, root_name, path));
+CREATE INDEX IF NOT EXISTS user_shares_owner ON user_shares(owner_id);
 CREATE TABLE IF NOT EXISTS shares(
   id INTEGER PRIMARY KEY, root_id INTEGER NOT NULL, root_name TEXT NOT NULL, path TEXT NOT NULL,
   token TEXT NOT NULL UNIQUE, mode TEXT NOT NULL DEFAULT 'view', pw_hash TEXT, expires_at INTEGER,
@@ -165,7 +171,7 @@ fn migrate(c: &Connection) -> Result<()> {
 
 /// Tables that cannot be rebuilt from the filesystem (backed up by `stash backup`).
 pub const DURABLE_TABLES: &[&str] =
-    &["meta", "users", "passkeys", "grants", "shares", "api_tokens", "webhooks", "settings", "trash", "audit"];
+    &["meta", "users", "passkeys", "grants", "user_shares", "shares", "api_tokens", "webhooks", "settings", "trash", "audit"];
 
 pub fn now() -> i64 {
     std::time::SystemTime::now()

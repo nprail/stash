@@ -488,6 +488,140 @@ s, j, _ = Client(token=tp["access_token"]).req("GET", "/api/v1/auth/me"); check(
 s, j, _ = Client().req("POST", "/api/v1/auth/app-token", {"code": code, "code_verifier": ver}); check("a code works once", s == 401, (s, j))
 s, _, _ = Client(token=tp["access_token"]).req("POST", "/api/v1/auth/app-code", {"challenge": chal}); check("a token cannot mint further codes", s == 403, s)
 
+print("== sharing with other users")
+def put(client, path, data=b"x"):
+    parts = path.strip("/").split("/")
+    for i in range(2, len(parts)): client.req("POST", "/api/v1/files/mkdir", {"path": "/" + "/".join(parts[:i])})
+    return client.req("PUT", f"/api/v1/files/content?{q(path=path)}", raw=data)
+put(a, f"/{DRIVE}/Collab/Plan/notes.txt", b"plan v1"); put(a, f"/{DRIVE}/Collab/Plan/more.txt", b"more"); put(a, f"/{DRIVE}/Collab/Other/o.txt", b"other")
+mk = lambda n: (lambda r: (r[1]["id"], Client()))(a.req("POST", "/api/v1/users", {"name": n, "password": n + "s-password-1"}))
+olga_id, o = mk("olga"); pete_id, pe = mk("pete"); ro_id, ro = mk("rita")
+for c_, n_ in ((o, "olga"), (pe, "pete"), (ro, "rita")): c_.login(n_, n_ + "s-password-1")
+a.req("PUT", f"/api/v1/users/{olga_id}/grants", [{"drive": DRIVE, "path": "/Collab", "level": "write"}])
+a.req("PUT", f"/api/v1/users/{ro_id}/grants", [{"drive": DRIVE, "path": "/Collab", "level": "read"}])
+PLAN = f"/{DRIVE}/Collab/Plan"
+s, _, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("before sharing, pete cannot see the folder", s in (403, 404), s)
+s, j, _ = pe.req("GET", "/api/v1/directory/users"); names = [u["name"] for u in j["users"]]; check("people can be picked from the directory (not including yourself)", "olga" in names and "pete" not in names, names)
+s, _, _ = o.req("POST", "/api/v1/shares/users", {"path": f"/{DRIVE}/Taxes", "user": "pete", "level": "read"}); check("you cannot share what you cannot access", s in (403, 404), s)
+s, _, _ = o.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "olga", "level": "read"}); check("you cannot share with yourself", s == 400, s)
+s, _, _ = o.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "admin", "level": "read"}); check("sharing with an administrator is pointless and refused", s == 400, s)
+s, _, _ = o.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "nobody-here", "level": "read"}); check("an unknown person is refused", s == 404, s)
+s, _, _ = o.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "pete", "level": "admin"}); check("only read or write exist", s == 400, s)
+s, _, _ = ro.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "pete", "level": "write"}); check("read-only people cannot hand out write access", s == 403, s)
+s, j, _ = o.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "pete", "level": "read"}); sid = j.get("id"); check("olga shares a folder with pete (read)", s == 200 and sid, (s, j))
+s, j, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("pete can now see it", s == 200 and sorted(i["name"] for i in j["items"]) == ["more.txt", "notes.txt"], (s, j))
+s, _, body = pe.req("GET", f"/api/v1/files/content?{q(path=PLAN + '/notes.txt')}"); check("...and read a file in it", s == 200 and body == b"plan v1", s)
+s, _, _ = pe.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Collab/Other')}"); check("...but not its siblings", s in (403, 404), s)
+s, j, _ = pe.req("GET", f"/api/v1/files?{q(path=f'/{DRIVE}/Collab')}"); check("the parent is only a stepping stone to it", s == 200 and j["traverse_only"] is True and [i["name"] for i in j["items"]] == ["Plan"], (s, j))
+s, _, _ = put(pe, PLAN + "/notes.txt", b"pete's edit"); check("read access cannot write", s == 403, s)
+s, j, _ = pe.req("GET", "/api/v1/search?" + q(q="plan")); check("search respects the share", s == 200, s)
+s, j, _ = pe.req("GET", "/api/v1/shares/users"); w = j["with_me"]; check("it shows up under shared with me", len(w) == 1 and w[0]["path"] == PLAN and w[0]["owner"]["name"] == "olga" and w[0]["effective"] == "read" and w[0]["is_dir"] is True, j)
+s, j, _ = o.req("GET", "/api/v1/shares/users"); check("...and under shared by olga", [x["user"]["name"] for x in j["by_me"]] == ["pete"], j)
+s, _, _ = pe.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "rita", "level": "read"}); check("shares do not chain: pete cannot pass it on", s == 403, s)
+s, _, _ = pe.req("PATCH", f"/api/v1/shares/users/{sid}", {"level": "write"}); check("a recipient cannot raise their own access", s == 404, s)
+s, _, _ = o.req("PATCH", f"/api/v1/shares/users/{sid}", {"level": "write"}); check("the owner can raise it to write", s == 200, s)
+s, _, _ = put(pe, PLAN + "/notes.txt", b"pete's edit"); check("pete can now write", s == 200, s)
+s, _, body = o.req("GET", f"/api/v1/files/content?{q(path=PLAN + '/notes.txt')}"); check("and olga sees the change", body == b"pete's edit", body)
+s, _, _ = o.req("POST", "/api/v1/shares/users", {"path": PLAN, "user": "pete", "level": "read"}); s2, j, _ = pe.req("GET", "/api/v1/shares/users")
+check("sharing again updates the same share instead of adding another", s == 200 and len(j["with_me"]) == 1 and j["with_me"][0]["level"] == "read", j)
+a.req("PUT", f"/api/v1/users/{olga_id}/grants", [{"drive": DRIVE, "path": "/Collab/Other", "level": "write"}])
+s, _, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("when the sharer loses the access, the share stops working", s in (403, 404), s)
+s, j, _ = pe.req("GET", "/api/v1/shares/users"); check("...and disappears from shared with me", j["with_me"] == [], j)
+a.req("PUT", f"/api/v1/users/{olga_id}/grants", [{"drive": DRIVE, "path": "/Collab", "level": "read"}])
+s, j, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("a share is capped at what the sharer still has", s == 200, s)
+s, _, _ = o.req("PATCH", f"/api/v1/shares/users/{sid}", {"level": "write"}); check("...and cannot be raised above it", s == 403, s)
+a.req("PUT", f"/api/v1/users/{olga_id}/grants", [{"drive": DRIVE, "path": "/Collab", "level": "write"}])
+a.req("PATCH", f"/api/v1/users/{olga_id}", {"disabled": True}); s, _, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("a disabled sharer's shares stop", s in (403, 404), s)
+a.req("PATCH", f"/api/v1/users/{olga_id}", {"disabled": False})
+o.login("olga", "olgas-password-1")  # disabling ends her sessions
+s, _, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("...and resume when they are re-enabled", s == 200, s)
+a.req("PUT", f"/api/v1/users/{pete_id}/grants", [{"drive": DRIVE, "path": "/Collab/Plan", "level": "none"}])
+s, _, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("an admin's explicit deny on the same path beats a share", s in (403, 404), s)
+a.req("PUT", f"/api/v1/users/{pete_id}/grants", [])
+s, _, _ = ro.req("DELETE", f"/api/v1/shares/users/{sid}"); check("an unrelated user cannot remove it", s == 404, s)
+s, _, _ = pe.req("DELETE", f"/api/v1/shares/users/{sid}"); check("the recipient can leave a share", s == 200, s)
+s, _, _ = pe.req("GET", f"/api/v1/files?{q(path=PLAN)}"); check("...which ends their access", s in (403, 404), s)
+s, j, _ = o.req("POST", "/api/v1/shares/users", {"path": PLAN + "/notes.txt", "user": "pete", "level": "read"}); sid2 = j["id"]
+s, _, body = pe.req("GET", f"/api/v1/files/content?{q(path=PLAN + '/notes.txt')}"); check("a single file can be shared", s == 200 and body, s)
+s, _, _ = pe.req("GET", f"/api/v1/files/content?{q(path=PLAN + '/more.txt')}"); check("...without exposing its neighbours", s in (403, 404), s)
+s, _, _ = o.req("DELETE", f"/api/v1/shares/users/{sid2}"); s, _, _ = pe.req("GET", f"/api/v1/files/content?{q(path=PLAN + '/notes.txt')}"); check("the owner can stop sharing", s in (403, 404), s)
+s, j, _ = a.req("GET", "/api/v1/admin/audit?limit=300"); check("sharing is audited", any(x["action"] == "share.user" for x in j["items"]))
+
+print("== document editor (txt, markdown, docx)")
+import xml.etree.ElementTree as ET
+D = f"/{DRIVE}/Docs"
+a.req("POST", "/api/v1/files/mkdir", {"path": D})
+def dopen(c, path): return c.req("GET", "/api/v1/docs/open?" + q(path=path))
+def dsave(c, path, html, **kw): return c.req("PUT", "/api/v1/docs/save?" + q(path=path), {"html": html, **kw})
+for ext in ("txt", "md", "docx"):
+    s, j, _ = a.req("POST", "/api/v1/docs/new", {"path": f"{D}/blank.{ext}"}); check(f"create a blank .{ext}", s == 200 and j["etag"], (s, j))
+s, _, _ = a.req("POST", "/api/v1/docs/new", {"path": f"{D}/blank.txt"}); check("creating over an existing file is refused", s == 409, s)
+s, _, _ = a.req("POST", "/api/v1/docs/new", {"path": f"{D}/x.exe"}); check("only supported types can be created", s == 400, s)
+s, _, _ = a.req("POST", "/api/v1/docs/new", {"path": f"{D}/nope/deep.txt"}); check("...in a folder that exists", s == 404, s)
+check("a blank txt is a zero-byte file", os.path.getsize(f"{ROOT_DIR}/Docs/blank.txt") == 0)
+z = zipfile.ZipFile(f"{ROOT_DIR}/Docs/blank.docx"); bad = []
+for n in z.namelist():
+    try: ET.fromstring(z.read(n))
+    except Exception as e: bad.append((n, str(e)))
+check("a new docx is a well-formed Word package", not bad and "word/document.xml" in z.namelist() and z.namelist()[0] == "[Content_Types].xml", bad)
+
+# plain text
+os.makedirs(f"{ROOT_DIR}/Docs", exist_ok=True)
+open(f"{ROOT_DIR}/Docs/note.txt", "w").write("first line\n\nthird line\n")
+s, j, _ = dopen(a, f"{D}/note.txt"); et = j["etag"]
+check("open txt: one paragraph per line", s == 200 and j["format"] == "txt" and j["html"] == "<p>first line</p><p></p><p>third line</p>" and j["writable"] is True, j)
+s, j, _ = dsave(a, f"{D}/note.txt", "<h1>Title</h1><p>some <strong>bold</strong> text</p><ul><li><p>a</p></li></ul>", etag=et); check("save txt", s == 200, (s, j))
+check("formatting is flattened to plain lines", open(f"{ROOT_DIR}/Docs/note.txt").read() == "Title\nsome bold text\n- a\n", repr(open(f"{ROOT_DIR}/Docs/note.txt").read()))
+s, j, _ = dsave(a, f"{D}/note.txt", "<p>again</p>", etag=et); check("a stale etag is refused instead of overwriting", s == 409 and j["error"] == "conflict", (s, j))
+check("...and the file was left alone", open(f"{ROOT_DIR}/Docs/note.txt").read().startswith("Title"))
+s, j, _ = dsave(a, f"{D}/note.txt", "<p>again</p>"); check("a save with no etag is refused too", s == 409, s)
+s, j, _ = dsave(a, f"{D}/note.txt", "<p>forced</p>", etag=et, force=True); check("force overwrites", s == 200 and open(f"{ROOT_DIR}/Docs/note.txt").read() == "forced\n", (s, j))
+s, j, _ = dsave(a, f"{D}/note.txt", "<p>copy</p>", etag="x", copy=True); check("save as a copy leaves the original", s == 200 and j["copy"] and j["name"] == "note (edited).txt" and open(f"{ROOT_DIR}/Docs/note.txt").read() == "forced\n", (s, j))
+s, j, _ = a.req("GET", "/api/v1/files?" + q(path=D)); check("the new file is listed straight away", "note (edited).txt" in [i["name"] for i in j["items"]], [i["name"] for i in j["items"]])
+
+# markdown
+md = "# Plan\n\nSome **bold** and *italic* text.\n\n- one\n- two\n"
+open(f"{ROOT_DIR}/Docs/plan.md", "w").write(md)
+s, j, _ = dopen(a, f"{D}/plan.md"); et = j["etag"]
+check("open md as editor html", s == 200 and j["html"] == "<h1>Plan</h1><p>Some <strong>bold</strong> and <em>italic</em> text.</p><ul><li><p>one</p></li><li><p>two</p></li></ul>" and not j["lossy"], j)
+s, j, _ = dsave(a, f"{D}/plan.md", j["html"], etag=et); check("save md", s == 200, (s, j))
+check("an untouched markdown document is written back identically", open(f"{ROOT_DIR}/Docs/plan.md").read() == md, repr(open(f"{ROOT_DIR}/Docs/plan.md").read()))
+s, j, _ = dsave(a, f"{D}/plan.md", "<h2>New</h2><p><a href=\"https://e.com\">x</a> <a href=\"javascript:alert(1)\">bad</a> <script>alert(1)</script><img src=x onerror=alert(1)></p>", etag=j["etag"])
+t = open(f"{ROOT_DIR}/Docs/plan.md").read(); check("scripts, handlers, images and javascript: links never reach the file", "script" not in t and "onerror" not in t and "javascript" not in t and "[x](https://e.com)" in t, t)
+
+# docx
+html = "<h1>Report</h1><p>Intro with <strong>bold</strong>, <em>italic</em> and a <a href=\"https://example.com\">link</a>.</p><ol><li><p>first</p></li><li><p>second</p></li></ol><table><tbody><tr><td><p>a</p></td><td><p>b</p></td></tr></tbody></table>"
+s, j, _ = dopen(a, f"{D}/blank.docx"); et = j["etag"]
+s, j, _ = dsave(a, f"{D}/blank.docx", html, etag=et); check("save docx", s == 200 and j["size"] > 1000, (s, j))
+z = zipfile.ZipFile(f"{ROOT_DIR}/Docs/blank.docx"); bad = []
+for n in z.namelist():
+    try: ET.fromstring(z.read(n))
+    except Exception as e: bad.append((n, str(e)))
+doc_xml = z.read("word/document.xml").decode()
+check("the docx is well-formed with real headings, lists, a table and a hyperlink", not bad and "Heading1" in doc_xml and "<w:numPr>" in doc_xml and "<w:tbl>" in doc_xml and "<w:hyperlink" in doc_xml and "https://example.com" in z.read("word/_rels/document.xml.rels").decode(), bad)
+s, j, _ = dopen(a, f"{D}/blank.docx"); check("and it reopens as the same document", j["html"] == html and not j["lossy"], j["html"])
+# a docx with things the editor cannot keep is flagged
+buf = io.BytesIO(); zf = zipfile.ZipFile(buf, "w")
+zf.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>hello</w:t></w:r><w:r><w:drawing/></w:r></w:p></w:body></w:document>'); zf.writestr("word/media/image1.png", b"x"); zf.close()
+open(f"{ROOT_DIR}/Docs/foreign.docx", "wb").write(buf.getvalue())
+s, j, _ = dopen(a, f"{D}/foreign.docx"); check("a docx with images is flagged as lossy", s == 200 and j["lossy"] and any("images" in w for w in j["warnings"]) and "hello" in j["html"], j)
+open(f"{ROOT_DIR}/Docs/broken.docx", "wb").write(b"definitely not a zip")
+s, _, _ = dopen(a, f"{D}/broken.docx"); check("a corrupt docx is a clean error", s == 400, s)
+s, _, _ = dopen(a, f"{D}/blank.exe"); check("unsupported types are refused", s in (400, 404), s)
+
+# permissions and sharing
+a.req("PUT", f"/api/v1/users/{ro_id}/grants", [{"drive": DRIVE, "path": "/Docs", "level": "read"}])
+s, j, _ = dopen(ro, f"{D}/plan.md"); check("a read-only user can open a document but is told it is not writable", s == 200 and j["writable"] is False, (s, j))
+s, _, _ = dsave(ro, f"{D}/plan.md", "<p>x</p>", force=True); check("...and cannot save it", s == 403, s)
+s, _, _ = ro.req("POST", "/api/v1/docs/new", {"path": f"{D}/mine.txt"}); check("...or create one there", s == 403, s)
+a.req("PUT", f"/api/v1/users/{ro_id}/grants", [])
+s, j, _ = o.req("POST", "/api/v1/shares/users", {"path": f"{D}/plan.md", "user": "rita", "level": "write"}); check("(olga cannot share Docs, which she has no access to)", s in (403, 404), s)
+a.req("PUT", f"/api/v1/users/{olga_id}/grants", [{"drive": DRIVE, "path": "/Docs", "level": "write"}])
+s, j, _ = o.req("POST", "/api/v1/shares/users", {"path": f"{D}/plan.md", "user": "rita", "level": "write"}); rid = j["id"]
+s, j, _ = dopen(ro, f"{D}/plan.md"); check("a document shared with write access is editable by the recipient", s == 200 and j["writable"] is True, (s, j))
+s, _, _ = dsave(ro, f"{D}/plan.md", "<p>edited by rita</p>", etag=j["etag"]); check("...and they can save it", s == 200 and open(f"{ROOT_DIR}/Docs/plan.md").read() == "edited by rita\n")
+s, _, _ = o.req("PATCH", f"/api/v1/shares/users/{rid}", {"level": "read"}); s, j, _ = dopen(ro, f"{D}/plan.md"); check("downgrading the share makes it read-only again", j["writable"] is False, j)
+
 print("== reverse proxy: client address")
 if os.environ.get("STASH_E2E_TRUSTED_PROXY"):
     s, j, _ = Client().req("POST", "/api/v1/auth/login", {"name": "nobody-proxy", "password": "wrongwrong"}, headers={"X-Forwarded-For": "198.51.100.23"})
@@ -530,10 +664,6 @@ s, j, _ = a.req("GET", "/api/v1/admin/settings"); check("API key never returned"
 a.req("PUT", "/api/v1/admin/settings", {"provider": "none", "clear_api_key": True, "local_only": True})
 
 print("== access-control regressions (code review)")
-def put(client, path, data=b"x"):
-    parts = path.strip("/").split("/")
-    for i in range(2, len(parts)): client.req("POST", "/api/v1/files/mkdir", {"path": "/" + "/".join(parts[:i])})
-    return client.req("PUT", f"/api/v1/files/content?{q(path=path)}", raw=data)
 put(a, f"/{DRIVE}/Shared/Open/a.txt", b"open data"); put(a, f"/{DRIVE}/Shared/Secret/s.txt", b"top secret")
 s, j, _ = a.req("POST", "/api/v1/users", {"name": "erin", "password": "erins-password-1"}); erin_id = j["id"]
 s, j, _ = a.req("PUT", f"/api/v1/users/{erin_id}/grants", [{"drive": DRIVE, "path": "/Shared", "level": "read"}, {"drive": DRIVE, "path": "/Shared/Secret", "level": "none"}, {"drive": DRIVE, "path": "/Uploads", "level": "write"}, {"drive": DRIVE, "path": "/Home", "level": "read"}])

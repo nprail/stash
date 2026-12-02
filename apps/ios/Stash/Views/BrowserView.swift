@@ -46,6 +46,8 @@ struct BrowserView: View {
     @State private var pickingPhotos = false
     @State private var pickingFiles = false
     @State private var newFolder = false
+    @State private var newDocExt: String?
+    @State private var newDocName = ""
     @State private var folderName = ""
     @State private var renaming: Entry?
     @State private var renameTo = ""
@@ -92,6 +94,11 @@ struct BrowserView: View {
             Button("Cancel", role: .cancel) {}
             Button("Create") { Task { await run("Couldn't create the folder") { try await app.api?.send("POST", "/files/mkdir", body: ["path": vm.child(folderName.trimmingCharacters(in: .whitespaces))]) } } }
         }
+        .alert("New Document", isPresented: Binding(get: { newDocExt != nil }, set: { if !$0 { newDocExt = nil } })) {
+            TextField("Name", text: $newDocName).textInputAutocapitalization(.words)
+            Button("Cancel", role: .cancel) {}
+            Button("Create") { let ext = newDocExt, name = newDocName; Task { await createDocument(ext: ext, name: name) } }
+        } message: { Text("Saved as .\(newDocExt ?? "")") }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $renameTo).textInputAutocapitalization(.never)
             Button("Cancel", role: .cancel) {}
@@ -154,6 +161,7 @@ struct BrowserView: View {
     @ViewBuilder private func menu(for e: Entry) -> some View {
         if !e.isDir {
             Button { opener.open(e, api: app.api) } label: { Label("Open", systemImage: "eye") }
+            if e.isEditable && e.canWrite { Button { opener.edit(e) } label: { Label("Edit", systemImage: "square.and.pencil") } }
             Button { Task { await shareDownloaded(e) } } label: { Label("Share File…", systemImage: "square.and.arrow.up") }
         }
         Button { sharing = e } label: { Label("Create Share Link…", systemImage: "link") }
@@ -180,6 +188,11 @@ struct BrowserView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button { folderName = ""; newFolder = true } label: { Label("New Folder", systemImage: "folder.badge.plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
+                    Menu {
+                        Button { newDocName = "Untitled"; newDocExt = "docx" } label: { Label("Word Document (.docx)", systemImage: "doc.richtext") }
+                        Button { newDocName = "Untitled"; newDocExt = "md" } label: { Label("Markdown (.md)", systemImage: "number.square") }
+                        Button { newDocName = "Untitled"; newDocExt = "txt" } label: { Label("Plain Text (.txt)", systemImage: "doc.plaintext") }
+                    } label: { Label("New Document", systemImage: "doc.badge.plus") }
                     Button { pickingPhotos = true } label: { Label("Upload Photos or Videos", systemImage: "photo.on.rectangle") }
                     Button { pickingFiles = true } label: { Label("Upload Files", systemImage: "doc.badge.plus") }.keyboardShortcut("u", modifiers: .command)
                 } label: { Image(systemName: "plus") }
@@ -192,6 +205,19 @@ struct BrowserView: View {
     private func run(_ failure: String, _ op: () async throws -> Void) async {
         do { try await op(); await vm.load(api: app.api) }
         catch { message = "\(failure): \(error.localizedDescription)"; try? await Task.sleep(for: .seconds(4)); message = nil }
+    }
+
+    private func createDocument(ext: String?, name rawName: String) async {
+        guard let ext, let api = app.api else { return }
+        var name = rawName.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty { return }
+        if !name.lowercased().hasSuffix(".\(ext)") { name += ".\(ext)" }
+        let path = vm.child(name)
+        do {
+            try await api.send("POST", "/docs/new", body: ["path": path])
+            await vm.load(api: api)
+            opener.edit(Entry(id: -1, name: name, path: path, isDir: false, size: 0, mtime: Int64(Date().timeIntervalSince1970), mime: nil, ext: ext, access: "write"))
+        } catch { message = "Couldn't create the document: \(error.localizedDescription)"; try? await Task.sleep(for: .seconds(4)); message = nil }
     }
 
     private func shareDownloaded(_ e: Entry) async {

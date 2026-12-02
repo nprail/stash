@@ -5,8 +5,10 @@ A native SwiftUI app for iPhone and iPad. It talks to your own Stash server over
 - **Browse** your drives and folders, with thumbnails, sorting and pull to refresh.
 - **Search** by name, content, meaning and OCR text, with highlighted matches and file-type scopes.
 - **Open files in the app:** PDFs, zoomable images, text and code (with find), Markdown, CSV/TSV tables, and streamed audio and video. Office files and the rest use Quick Look.
+- **Edit documents:** Word (.docx), Markdown and plain text open in a rich text editor (the same one the web app uses, hosted in a web view), and **New Document** in the + menu creates one.
 - **Upload** photos, videos and files from the + menu.
 - **Manage**: new folder, rename, move, trash (swipe or long-press).
+- **Share with people** on your server, as viewer or editor, and a **Shared with Me** screen.
 - **Share**: create a link with an expiry and optional password (or an upload-only link for a folder), or share the file itself with the system share sheet. See and revoke links, restore from the trash.
 - **Passkeys and any other web sign-in** through a secure browser sheet (**Sign in with a Passkey…**), with no entitlements or paid developer account needed.
 - **iPad:** sidebar navigation, a thumbnail grid, readable form widths and keyboard shortcuts.

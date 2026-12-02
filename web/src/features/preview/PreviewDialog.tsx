@@ -1,9 +1,10 @@
 import * as D from '@radix-ui/react-dialog'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Download, FolderOpen, Link2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Download, FilePen, FolderOpen, Link2, X } from 'lucide-react'
 import { useEffect } from 'react'
 import { IconButton } from '@/components/ui'
 import { api, fetchText, urls } from '@/lib/api'
+import { docFormat } from '@/lib/docs'
 import { bytes, date } from '@/lib/format'
 import { baseName, kindOf, parentPath, previewable } from '@/lib/files'
 import type { Entry } from '@/lib/types'
@@ -18,8 +19,8 @@ export function sourceFor(e: Pick<Entry, 'path' | 'name' | 'ext' | 'mime' | 'siz
   }
 }
 
-export function PreviewDialog({ path, siblings, onClose, onNavigate, onShare, onReveal }: {
-  path: string | null; siblings: Entry[]; onClose: () => void; onNavigate: (p: string) => void; onShare?: (e: Entry) => void; onReveal?: (e: Entry) => void
+export function PreviewDialog({ path, siblings, onClose, onNavigate, onShare, onReveal, onEdit }: {
+  path: string | null; siblings: Entry[]; onClose: () => void; onNavigate: (p: string) => void; onShare?: (e: Entry) => void; onReveal?: (e: Entry) => void; onEdit?: (e: Entry) => void
 }) {
   const open = path !== null
   const known = siblings.find((s) => s.path === path)
@@ -51,6 +52,7 @@ export function PreviewDialog({ path, siblings, onClose, onNavigate, onShare, on
             {idx >= 0 && <span className="hidden text-xs text-muted sm:block">{idx + 1} / {list.length}</span>}
             <IconButton label="Previous file" disabled={idx <= 0} onClick={() => go(-1)}><ChevronLeft className="h-5 w-5" /></IconButton>
             <IconButton label="Next file" disabled={idx < 0 || idx >= list.length - 1} onClick={() => go(1)}><ChevronRight className="h-5 w-5" /></IconButton>
+            {e && onEdit && docFormat(e) && e.access === 'write' && <button onClick={() => onEdit(e)} className="inline-flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-fg-2 hover:bg-surface-2"><FilePen className="h-[18px] w-[18px]" /><span className="hidden sm:inline">Edit</span></button>}
             {e && onShare && <IconButton label="Share" className="hidden sm:inline-flex" onClick={() => onShare(e)}><Link2 className="h-[18px] w-[18px]" /></IconButton>}
             {e && onReveal && <IconButton label="Show in folder" className="hidden sm:inline-flex" onClick={() => onReveal(e)}><FolderOpen className="h-[18px] w-[18px]" /></IconButton>}
             {e && <a href={urls.content(e.path, true)} aria-label="Download" title="Download" className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-fg-2 hover:bg-surface-2"><Download className="h-[18px] w-[18px]" /></a>}

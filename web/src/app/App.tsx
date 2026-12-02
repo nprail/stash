@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { Toaster } from '@/components/Toaster'
 import { Spinner } from '@/components/ui'
@@ -8,11 +8,13 @@ import { useMe } from '@/lib/hooks'
 import { queryClient } from '@/lib/queryClient'
 import { AdminPage } from '@/features/admin/AdminPage'
 import { BrowserPage } from '@/features/browser/BrowserPage'
-import { RecentPage, SharedLinksPage, TrashPage } from '@/features/browser/OtherPages'
+import { RecentPage, SharedLinksPage, SharedWithMePage, TrashPage } from '@/features/browser/OtherPages'
 import { SearchPage } from '@/features/search/SearchPage'
 import { PublicSharePage } from '@/features/shares/PublicSharePage'
 import { AppSignInPage, LoginPage, SetupPage } from './AuthPages'
 import { Layout } from './Layout'
+
+const EditorPage = lazy(() => import('@/features/editor/EditorPage'))
 
 function RequireAuth() {
   const me = useMe()
@@ -43,8 +45,10 @@ export function App() {
         <Route element={<RequireAuth />}>
           <Route path="/" element={<Home />} />
           <Route path="/files/*" element={<BrowserPage />} />
+          <Route path="/edit/*" element={<Suspense fallback={<div className="flex h-full items-center justify-center"><Spinner className="h-7 w-7" /></div>}><EditorPage /></Suspense>} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/shared" element={<SharedLinksPage />} />
+          <Route path="/shared-with-me" element={<SharedWithMePage />} />
           <Route path="/recent" element={<RecentPage />} />
           <Route path="/trash" element={<TrashPage />} />
           <Route path="/admin" element={<Navigate to="/admin/index" replace />} />

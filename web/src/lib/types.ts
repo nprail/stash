@@ -14,6 +14,11 @@ export type Token = S['Token']
 
 // shapes the OpenAPI doc leaves open
 export interface AiStatus { enabled: boolean; blocked?: boolean; provider: string; model?: string; local_only: boolean; leaves_network?: boolean; endpoint_host?: string }
+export interface UserShare {
+  id: number; path: string; name: string; is_dir: boolean; size: number; mtime: number; mime: string | null; ext: string | null
+  level: 'read' | 'write'; effective: 'read' | 'write' | 'none'; created_at: number
+  owner: { id: number; name: string }; user: { id: number; name: string }
+}
 export interface Me {
   user: { id: number; name: string; role: 'admin' | 'user' | 'guest'; totp_enabled: boolean; passkeys: number; created_at: number }
   csrf: string | null

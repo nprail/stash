@@ -12,6 +12,7 @@ struct RootView: View {
             Tab("Search", systemImage: "magnifyingglass", role: .search) { SearchView() }
             if sizeClass == .regular {
                 TabSection("Library") {
+                    Tab("Shared with Me", systemImage: "person.2") { NavigationStack { SharedWithMeView() } }
                     Tab("Shared Links", systemImage: "link") { NavigationStack { SharesView() } }
                     Tab("Trash", systemImage: "trash.fill") { NavigationStack { TrashView() } }
                 }

@@ -26,6 +26,8 @@ hmac = "0.12"
 hex = "0.4"
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 ciborium = "0.2"
+pulldown-cmark = { version = "0.13", default-features = false }
+quick-xml = "0.37"
 base64 = "0.22"
 notify = "6"
 ignore = "0.4"

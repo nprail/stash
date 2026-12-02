@@ -1,6 +1,6 @@
 import * as Dropdown from '@radix-ui/react-dropdown-menu'
 import clsx from 'clsx'
-import { BookOpen, Clock, FolderOpen, HardDrive, Keyboard, Link2, LogOut, Menu, Monitor, Moon, Settings, Sun, Trash2, Upload, UserCog, Layers, FilePlus2, FolderUp } from 'lucide-react'
+import { BookOpen, Clock, FolderOpen, HardDrive, Keyboard, Link2, LogOut, Menu, Monitor, Moon, Settings, Sun, Trash2, Upload, UserCog, Users, Layers, FilePlus2, FolderUp } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Progress } from '@/components/ui'
@@ -17,6 +17,7 @@ import { crumbs } from '@/lib/files'
 
 const nav = [
   { to: '/files', label: 'My files', icon: FolderOpen },
+  { to: '/shared-with-me', label: 'Shared with me', icon: Users },
   { to: '/shared', label: 'Shared links', icon: Link2 },
   { to: '/recent', label: 'Recent', icon: Clock },
   { to: '/trash', label: 'Trash', icon: Trash2 },

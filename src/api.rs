@@ -1,7 +1,7 @@
 //! Router assembly, embedded SPA, security headers, OpenAPI document.
 
 use crate::app::*;
-use crate::{admin, ask, auth, fs_api, hooks, mcp, passkeys, shares};
+use crate::{admin, ask, auth, editor, fs_api, hooks, mcp, passkeys, shares, usershares};
 use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderValue, StatusCode, Uri};
@@ -28,7 +28,10 @@ async fn static_handler(uri: Uri) -> Response {
         Some(f) => (f, candidate == "index.html"),
         None => {
             // unknown API paths must 404 as JSON, never fall through to the SPA
-            if path.starts_with("api/") || path == "mcp" || path.contains('.') {
+            // (app routes may contain dots: /files/v1.2, /edit/report.docx; only other dotted paths are missing static files)
+            const APP_ROUTES: &[&str] = &["files", "edit", "s", "search", "shared", "shared-with-me", "recent", "trash", "admin", "login", "setup", "app-signin"];
+            let first = path.split('/').next().unwrap_or("");
+            if path.starts_with("api/") || path == "mcp" || (path.contains('.') && !APP_ROUTES.contains(&first)) {
                 return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found", "message": "not found"}))).into_response();
             }
             match Assets::get("index.html") { Some(f) => (f, true), None => return (StatusCode::NOT_FOUND, "UI not built — run `npm run build` in web/").into_response() }
@@ -74,6 +77,9 @@ pub fn router(app: App) -> Router {
         .route("/files/thumb", get(fs_api::thumb))
         .route("/files/text", get(fs_api::text_preview))
         .route("/files/zip", get(fs_api::zip_download))
+        .route("/docs/open", get(editor::open))
+        .route("/docs/save", put(editor::save).layer(DefaultBodyLimit::max(48 * 1024 * 1024)))
+        .route("/docs/new", post(editor::create))
         .route("/files/move", post(fs_api::move_items))
         .route("/files/copy", post(fs_api::copy_items))
         .route("/files/rename", post(fs_api::rename))
@@ -90,6 +96,9 @@ pub fn router(app: App) -> Router {
         .route("/search", get(admin::search))
         .route("/ask", post(ask::ask))
         // shares
+        .route("/directory/users", get(usershares::directory))
+        .route("/shares/users", get(usershares::list).post(usershares::create))
+        .route("/shares/users/:id", patch(usershares::patch).delete(usershares::remove))
         .route("/shares", get(shares::list).post(shares::create))
         .route("/shares/:id", patch(shares::patch).delete(shares::revoke))
         .route("/public/shares/:token", get(shares::info))
@@ -206,6 +215,14 @@ const ROUTES: &[RouteDoc] = &[
     ("get", "/public/shares/{token}/zip", "public", "Download a shared folder as ZIP", "path", "", ""),
     ("get", "/public/shares/{token}/thumb", "public", "Thumbnail of a shared image", "path,w", "", ""),
     ("put", "/public/shares/{token}/upload", "public", "Upload into an upload-only share", "name", "", "Ok"),
+    ("get", "/directory/users", "shares", "People you can share with (active users)", "", "", ""),
+    ("get", "/shares/users", "shares", "Shared with you, and shared by you, with other users", "", "", ""),
+    ("post", "/shares/users", "shares", "Share a file or folder with another user (read or write)", "", "UserShareRequest", ""),
+    ("patch", "/shares/users/{id}", "shares", "Change the access level of a share with a user", "", "UserSharePatch", "Ok"),
+    ("delete", "/shares/users/{id}", "shares", "Stop sharing (owner), or leave a share (recipient)", "", "", "Ok"),
+    ("get", "/docs/open", "docs", "Open a .txt, .md or .docx file as editor HTML (with an etag and warnings about anything the editor cannot keep)", "path", "", ""),
+    ("put", "/docs/save", "docs", "Save editor HTML back into a .txt, .md or .docx file; 409 if it changed since it was opened (`force` or `copy` to proceed)", "path", "DocSave", ""),
+    ("post", "/docs/new", "docs", "Create a blank .txt, .md or .docx document", "", "DocNew", ""),
     ("get", "/index/status", "index", "Index progress, queue, model info", "", "", "IndexStatus"),
     ("post", "/index/pause", "index", "Pause indexing", "", "", "Ok"),
     ("post", "/index/resume", "index", "Resume indexing", "", "", "Ok"),
@@ -243,6 +260,10 @@ fn schemas() -> Value {
         "ListResponse": obj(json!({"path": s("string"), "name": s("string"), "access": {"$ref": "#/components/schemas/Level"}, "read_only": s("boolean"),
             "items": arr("Entry"), "next_cursor": {"type": ["string", "null"]}, "total": s("integer")}), &["path", "items"]),
         "Credentials": obj(json!({"name": s("string"), "password": s("string"), "totp": s("string"), "tokens": s("boolean")}), &["name", "password"]),
+        "DocSave": obj(json!({"html": s("string"), "etag": s("string"), "force": s("boolean"), "copy": s("boolean")}), &["html"]),
+        "DocNew": obj(json!({"path": s("string")}), &["path"]),
+        "UserShareRequest": obj(json!({"path": s("string"), "user_id": s("integer"), "user": s("string"), "level": s("string")}), &["path", "level"]),
+        "UserSharePatch": obj(json!({"level": s("string")}), &["level"]),
         "AppCodeRequest": obj(json!({"challenge": s("string")}), &["challenge"]),
         "AppTokenRequest": obj(json!({"code": s("string"), "code_verifier": s("string")}), &["code", "code_verifier"]),
         "RefreshRequest": obj(json!({"refresh_token": s("string")}), &["refresh_token"]),

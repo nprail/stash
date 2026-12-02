@@ -85,6 +85,10 @@
           "path": "/guides/ask/"
         },
         {
+          "title": "Editing documents",
+          "path": "/guides/editor/"
+        },
+        {
           "title": "Sharing",
           "path": "/guides/sharing/"
         },

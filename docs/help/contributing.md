@@ -47,7 +47,7 @@ cd web && STASH_URL=http://127.0.0.1:8080 npm run gen:api
 
 ```bash
 cargo test                # unit tests
-tests/run_e2e.sh          # builds disposable fixtures, starts a server, runs the 279 API checks
+tests/run_e2e.sh          # builds disposable fixtures, starts a server, runs the 350 API checks
 ```
 
 `run_e2e.sh` needs `python3`, `ffmpeg` and the `cryptography` Python package (the passkey checks are skipped without it) (and `tesseract-ocr` with `poppler-utils`, or the OCR checks are skipped), downloads the search model on first run (set `STASH_MODEL_CACHE=<dir>` to reuse it), and never touches your files. The suite covers sign-in, CSRF, rate limits, permissions, uploads, trash, move detection, search, shares, tokens, MCP, webhooks, two-factor, Ask (against a mock provider), path safety and zip downloads. CI runs it on every push and pull request.

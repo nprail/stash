@@ -111,16 +111,20 @@ struct Banner: View {
 @Observable @MainActor
 final class Opener {
     var viewing: Entry?
+    var editing: Entry?
     var busy: String?
     var error: String?
 
     func open(_ entry: Entry, api: API?) { viewing = entry }
+    func edit(_ entry: Entry) { editing = entry }
 }
 
 private struct FileViewerModifier: ViewModifier {
     @Bindable var opener: Opener
     func body(content: Content) -> some View {
-        content.fullScreenCover(item: $opener.viewing) { FileViewer(entry: $0) }
+        content
+            .fullScreenCover(item: $opener.viewing) { FileViewer(entry: $0) }
+            .fullScreenCover(item: $opener.editing) { DocumentEditor(entry: $0) }
     }
 }
 extension View { func fileViewer(_ opener: Opener) -> some View { modifier(FileViewerModifier(opener: opener)) } }

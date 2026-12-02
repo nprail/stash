@@ -13,6 +13,8 @@ Stash has a native SwiftUI app for iPhone and iPad that talks to your own server
 - **Search** by name, content, meaning and text inside photos and scans, with highlighted matches.
 - **Open files in the app:** PDFs (PDFKit), images (pinch and double-tap to zoom), plain text and code (with find and text selection), Markdown, CSV and TSV (as a scrollable table with a pinned header), and audio and video (streamed). Everything else, such as Office files, falls back to Quick Look. Share any file from the viewer.
 - **Upload** photos, videos and files, create folders, rename, move and delete to the trash.
+- **Edit documents** (Word, Markdown and plain text) in a built-in rich text editor, and create new ones from the **+** menu. See [Editing documents](../guides/editor.md).
+- **Share with people** on your server (can view or can edit) from the same Share sheet as links, and see everything shared with you under **Shared with Me**.
 - **Share** links with an expiry and optional password (or an upload-only link for a folder), share the file itself through the system share sheet, review and revoke links, and restore from the trash.
 
 It follows iOS conventions (large titles, tab bar, swipe actions, context menus, light and dark mode, Dynamic Type) with Stash's blue and logo mark. On **iPad** the tab bar becomes a sidebar (with Shared Links and Trash as their own entries), folders open as a grid of large thumbnails (switchable to a list, on iPhone too), forms keep a readable width, and ⌘⇧N and ⌘U create folders and upload.

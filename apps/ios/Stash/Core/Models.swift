@@ -90,3 +90,45 @@ struct ShareItem: Codable, Identifiable, Hashable {
 }
 struct ShareList: Codable { let items: [ShareItem] }
 struct NewShareResponse: Codable { let token: String; let urlPath: String; let mode: String; let expiresAt: Int64? }
+
+// MARK: documents
+
+struct OpenedDoc: Codable {
+    let path: String
+    let name: String
+    let format: String
+    let html: String
+    let writable: Bool
+    let lossy: Bool
+    let warnings: [String]
+    let note: String?
+    let etag: String
+}
+struct SavedDoc: Codable { let path: String; let name: String; let etag: String; let copy: Bool }
+
+extension Entry {
+    /// The files the built-in editor opens: .txt, .md and .docx.
+    var isEditable: Bool { !isDir && ["txt", "text", "md", "markdown", "docx"].contains((ext ?? "").lowercased()) }
+}
+
+// MARK: sharing with people
+
+struct Person: Codable, Hashable, Identifiable { let id: Int; let name: String }
+struct UserShare: Codable, Identifiable, Hashable {
+    let id: Int
+    let path: String
+    let name: String
+    let isDir: Bool
+    let size: Int64
+    let mtime: Int64
+    let mime: String?
+    let ext: String?
+    let level: String
+    let effective: String
+    let createdAt: Int64
+    let owner: Person
+    let user: Person
+    var asEntry: Entry { Entry(id: id, name: name, path: path, isDir: isDir, size: size, mtime: mtime, mime: mime, ext: ext, access: effective) }
+}
+struct UserShares: Codable { let withMe: [UserShare]; let byMe: [UserShare] }
+struct Directory: Codable { let users: [Person] }

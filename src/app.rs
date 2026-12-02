@@ -549,12 +549,49 @@ mod proxy_tests {
 pub struct Auth(pub Principal);
 pub struct SessionAuth(pub Principal, pub String); // cookie session + csrf token
 
-pub fn load_grants(c: &Connection, uid: i64) -> rusqlite::Result<Vec<Grant>> {
+/// The admin-assigned grants only (what a person has in their own right, as opposed to what others shared with them).
+pub fn load_base_grants(c: &Connection, uid: i64) -> rusqlite::Result<Vec<Grant>> {
     let mut st = c.prepare("SELECT root_name, path_prefix, level FROM grants WHERE user_id=?")?;
     let rows = st.query_map([uid], |r| {
         Ok(Grant { root_name: r.get(0)?, prefix: r.get(1)?, level: Level::parse(&r.get::<_, String>(2)?) })
     })?;
     rows.collect()
+}
+
+/// Longest matching prefix wins, as in `Principal::level` (an explicit `none` is a real answer).
+pub fn grant_level(grants: &[Grant], root_name: &str, rel: &str) -> Level {
+    let mut best: Option<(usize, Level)> = None;
+    for g in grants {
+        if g.root_name == root_name && within(&g.prefix, rel) {
+            let l = g.prefix.len();
+            if best.map_or(true, |(bl, _)| l >= bl) { best = Some((l, g.level)); }
+        }
+    }
+    best.map(|b| b.1).unwrap_or(Level::None)
+}
+
+/// What `uid` is allowed to hand to others: everything for an active admin, otherwise their own grants.
+/// Anything they only hold through someone else's share cannot be passed on, so shares never chain.
+pub fn owner_level(c: &Connection, uid: i64, root_name: &str, rel: &str) -> Level {
+    let Ok((role, disabled)) = c.query_row("SELECT role,disabled FROM users WHERE id=?", [uid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) else { return Level::None };
+    if disabled != 0 { return Level::None; }
+    if role == "admin" { return Level::Write; }
+    load_base_grants(c, uid).map(|g| grant_level(&g, root_name, rel)).unwrap_or(Level::None)
+}
+
+/// A person's grants: what shared with them (still valid: the sharer must still have that access themselves,
+/// capped at what they have), then what an admin assigned. Admin grants come last so that, on an exact tie,
+/// an admin's explicit decision wins over a share.
+pub fn load_grants(c: &Connection, uid: i64) -> rusqlite::Result<Vec<Grant>> {
+    let mut out = vec![];
+    let mut st = c.prepare("SELECT owner_id, root_name, path, level FROM user_shares WHERE grantee_id=?")?;
+    let rows: Vec<(i64, String, String, String)> = st.query_map([uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.flatten().collect();
+    for (owner, root, path, level) in rows {
+        let eff = Level::parse(&level).min(owner_level(c, owner, &root, &path));
+        if eff > Level::None { out.push(Grant { root_name: root, prefix: path, level: eff }); }
+    }
+    out.extend(load_base_grants(c, uid)?);
+    Ok(out)
 }
 
 #[axum::async_trait]

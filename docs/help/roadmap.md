@@ -32,6 +32,7 @@ These work, but not as well as they should.
 - **Text extraction.** Plain text, source code, PDF, DOCX, XLSX and PPTX, plus images and scanned PDFs when Tesseract is installed. At most about 2 MB of text per file. OCR does not read handwriting well, and a PDF that mixes real text with scanned pages is read only for its real text.
 - **Upgrades.** The database has no versioned migrations. The schema is created at start-up, so back up before upgrading.
 - **Admin settings.** Values saved in the admin page override the config file for the settings it manages, which can surprise you if you edit the file later.
+- **Document editor.** Word files that contain images, comments, headers or custom fonts are flagged and can only be saved as a simplified copy or by overwriting. Saving Markdown tidies its formatting. Shares with people follow a path, so renaming the shared folder ends the share.
 - **Tokens.** API tokens are managed by admins in the UI, and administrative API calls (users, tokens, webhooks, settings) need a browser session, not a token.
 - **MCP.** HTTP only. Clients that can launch only local commands need an HTTP bridge.
 - **Thumbnails.** The cache is pruned by size (256 MB), not strictly by least recent use.
@@ -47,7 +48,8 @@ These work, but not as well as they should.
 - **Image search by meaning.** A CLIP-style model would let "photos of the beach" find pictures.
 - **WebDAV or S3-compatible access.** This would let rclone, Finder and Explorer mount Stash.
 - **Single sign-on (OIDC).** Accounts are local only.
-- **Office editing in the browser.** Documents are previewed, not edited. WOPI with OnlyOffice or Collabora is the idea.
+- **Full Office editing.** The [built-in editor](../guides/editor.md) covers Word, Markdown and text with basic formatting. Spreadsheets and slides, and a full-fidelity Word editor (images, comments, layout), would need something like OnlyOffice or Collabora through WOPI.
+- **Live co-editing.** Two people editing one document get a conflict prompt on save, not a merged live session.
 - **Built-in HTTPS.** Stash expects a reverse proxy to provide TLS. Automatic certificates could come later.
 - **File versions.** Overwriting a file replaces it. Snapshot hooks for btrfs or ZFS are one option.
 - **iOS background uploads and offline files.** The [iOS app](../integrations/ios.md) browses, searches, previews, uploads while open, shares and manages the trash, but does not sync, cache files for offline use or add passkeys from inside the app yet (it signs in with them through a browser sheet). There is no Android app.

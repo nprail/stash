@@ -69,3 +69,29 @@ kbd { @apply rounded-md border border-line-strong bg-surface px-1.5 py-0.5 font-
   select,
   textarea { font-size: 16px !important; }
 }
+
+/* ── document editor ── */
+.doc-prose { outline: none; min-height: 60vh; font-size: 16px; line-height: 1.65; color: rgb(var(--fg)); overflow-wrap: anywhere; }
+.doc-prose > * + * { margin-top: 0.85em; }
+.doc-prose h1 { font-size: 1.9em; line-height: 1.2; font-weight: 700; letter-spacing: -0.02em; margin-top: 1.3em; }
+.doc-prose h2 { font-size: 1.45em; line-height: 1.25; font-weight: 650; margin-top: 1.2em; }
+.doc-prose h3 { font-size: 1.2em; line-height: 1.3; font-weight: 650; margin-top: 1.1em; }
+.doc-prose p { min-height: 1.65em; }
+.doc-prose ul, .doc-prose ol { padding-left: 1.5em; }
+.doc-prose ul { list-style: disc; }
+.doc-prose ol { list-style: decimal; }
+.doc-prose li > p { margin: 0; }
+.doc-prose li + li { margin-top: 0.25em; }
+.doc-prose li > ul, .doc-prose li > ol { margin-top: 0.25em; }
+.doc-prose blockquote { border-left: 3px solid rgb(var(--line-strong)); padding-left: 1em; color: rgb(var(--fg-2)); }
+.doc-prose a { color: rgb(var(--primary)); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.doc-prose code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; background: rgb(var(--surface-2)); padding: 0.1em 0.35em; border-radius: 5px; }
+.doc-prose pre { background: rgb(var(--surface-2)); border-radius: 10px; padding: 0.9em 1em; overflow-x: auto; }
+.doc-prose pre code { background: none; padding: 0; }
+.doc-prose hr { border: 0; border-top: 1px solid rgb(var(--line-strong)); margin: 1.4em 0; }
+.doc-prose table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.doc-prose td, .doc-prose th { border: 1px solid rgb(var(--line-strong)); padding: 0.45em 0.7em; vertical-align: top; position: relative; }
+.doc-prose th { background: rgb(var(--surface-2)); font-weight: 600; text-align: left; }
+.doc-prose td p, .doc-prose th p { margin: 0; }
+.doc-prose .selectedCell:after { content: ''; position: absolute; inset: 0; background: rgb(var(--primary) / 0.15); pointer-events: none; }
+.doc-prose .ProseMirror-selectednode { outline: 2px solid rgb(var(--primary)); }
